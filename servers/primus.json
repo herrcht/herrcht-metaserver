@@ -1,0 +1,10 @@
+{
+  "id": "primus",
+  "name": "Primus",
+  "baseUrl": "https://primus-herrcht.fgd-sys.site",
+  "region": "SA",
+  "languages": ["en-US", "pt-BR"],
+  "official": true,
+  "description": "Servidor oficial principal do Herrcht.",
+  "tags": ["official", "standard"]
+}

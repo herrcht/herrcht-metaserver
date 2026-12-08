@@ -1,0 +1,10 @@
+{
+  "id": "slug",
+  "name": "Example Herrcht Server",
+  "baseUrl": "https://herrcht.example.com",
+  "region": "GLOBAL",
+  "languages": ["en-US"],
+  "official": false,
+  "description": "Short description of your server rules, speed, and community focus.",
+  "tags": ["community", "standard"]
+}
