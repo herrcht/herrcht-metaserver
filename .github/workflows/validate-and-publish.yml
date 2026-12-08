@@ -1,0 +1,68 @@
+name: Validate & Publish Server Directory
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages-metaserver"
+  cancel-in-progress: false
+
+jobs:
+  validate-and-build:
+    name: Validate Server Entries & Build Registry
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install jsonschema
+
+      - name: Validate example/slug.json against schema
+        run: |
+          python3 -c "
+          import json
+          from jsonschema import validate
+          schema = json.load(open('schema/server.schema.json', encoding='utf-8'))
+          example = json.load(open('example/slug.json', encoding='utf-8'))
+          validate(instance=example, schema=schema)
+          print('example/slug.json is valid.')
+          "
+
+      - name: Validate servers/*.json and build dist/servers.json
+        run: python3 scripts/build_registry.py
+
+      - name: Upload GitHub Pages artifact
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  publish-pages:
+    name: Publish servers.json to GitHub Pages
+    needs: validate-and-build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
