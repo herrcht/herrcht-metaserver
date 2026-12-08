@@ -1,6 +1,6 @@
 # Herrcht — Metaserver
 
-[ English ] | [ Português ]
+[ English ](#-english) | [ Português ](#-português)
 
 ---
 
@@ -31,6 +31,9 @@
 - Open an **Issue** or **Discussion** in this repository.
 - Contact the maintainer: `@cosmosurtada`
 
+### License
+This project is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see the [LICENSE](LICENSE) file for details.
+
 ---
 
 ## 🇧🇷 Português
@@ -59,3 +62,6 @@
 ### Contato & Suporte
 - Abra uma **Issue** ou **Discussion** neste repositório.
 - Entre em contato com a mantenedora: `@cosmosurtada`
+
+### Licença
+Este projeto está licenciado sob a **GNU Affero General Public License v3.0 (AGPL-3.0)** — consulte o arquivo [LICENSE](LICENSE) para mais detalhes.
