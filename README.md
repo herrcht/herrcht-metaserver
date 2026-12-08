@@ -1,128 +1,61 @@
-# Herrcht — Client
+# Herrcht — Metaserver
 
-[ English ](#-english) | [ Português ](#-português)
+[ English ] | [ Português ]
 
 ---
 
 ## 🇺🇸 English
 
 ### About the Project
-**Herrcht** is an open-source, self-hosted multiplayer strategy and civilization management game inspired by titles like Ikariam and OGame.
+**Herrcht Metaserver** is the official public server directory for [**Herrcht**](https://github.com/herrcht), an open-source, self-hosted multiplayer strategy and civilization management game.
 
-* **Architecture:** Decoupled multi-repository setup (Java/Spring Boot backend at [`herrcht-server`](https://github.com/herrcht/herrcht-server), Flutter/Dart client at `herrcht-client`).
-* **Philosophy:** Server-authoritative rules, independent self-hosted instances, and an AGPLv3 open-source core.
-* **Game Guide & Mechanics:** Check the [**Herrcht Client Wiki**](https://github.com/herrcht/herrcht-client/wiki) for detailed explanations of resources, colony economy, and all 10 structures.
+- **Purpose:** Provides a curated, Git-backed list of community-hosted `herrcht-server` instances so players can discover public servers directly in `herrcht-client`.
+- **Governance (JIT Approach):** As the project is under active early development, submission rules, validation schemas, and directory standards will be introduced incrementally based on actual demand.
 
-### Playing & Downloads
-* **Official Web Client (GitHub Pages):** Play directly in your browser at **[https://herrcht.github.io/herrcht-client/](https://herrcht.github.io/herrcht-client/)**.
-* **Desktop Binaries (Linux & Windows):** Download pre-built standalone packages from the [**Releases**](https://github.com/herrcht/herrcht-client/releases) page.
+### How to Submit a Public Server
 
-### Connecting to Instances & Metaserver
-* **Public Server Discovery:** The client automatically fetches the curated list of public instances from [`herrcht-metaserver`](https://github.com/herrcht/herrcht-metaserver) (`https://herrcht.github.io/herrcht-metaserver/servers.json`).
-* **Manual Servers:** You can also add any private or community-hosted instance manually via URL.
-* **Connection Security:** To protect player credentials and session tokens (`X-Auth-Token`) against Man-in-the-Middle (MitM) interception, public servers must use **HTTPS** (unencrypted `HTTP` is only permitted for local development hosts such as `localhost` or `127.0.0.1`).
+1. Fork this repository and copy `example/slug.json` to `servers/<your-server-id>.json`.
+2. **Filename & ID rule:** `slug` represents your server's unique URL-safe identifier (`kebab-case`, e.g., `servers/my-server.json`). The `"id"` field inside the JSON **must match the filename** without `.json` (e.g., `"id": "my-server"`).
+3. Fill in your server metadata:
+   - `id`: Unique identifier matching the filename (`^[a-z0-9-]+$`).
+   - `name`: Public display name of your server.
+   - `baseUrl`: Public HTTPS URL of your `herrcht-server` instance (without trailing slash).
+   - `region`: Physical/network hosting region (`NA`, `SA`, `EU`, `AS`, `OC`, or `GLOBAL`).
+   - `languages`: Array of BCP 47 language tags tolerated/supported for player communication in this instance (e.g., `["en-US"]` or `["en-US", "pt-BR"]`).
+   - `official`: Must be `false` for community-hosted servers.
+   - `description` *(optional)*: Short summary of your instance.
+   - `tags` *(optional)*: Up to 5 lowercase tags.
+4. Open a **Pull Request** targeting `main`. Once validated and approved by the maintainer, your server will be published to the public directory.
 
-### Building from Source
-
-#### Prerequisites
-* Flutter SDK `3.47.9` (or compatible stable release)
-
-#### Run & Build Commands
-```bash
-# Install dependencies and generate localization files
-flutter pub get
-dart run tool/sync_l10n.dart
-flutter gen-l10n
-
-# Run tests and static analysis
-flutter analyze
-flutter test
-
-# Build for Web
-flutter build web --release --base-href "/"
-
-# Build for Linux Desktop
-flutter build linux --release
-
-# Build for Windows Desktop
-flutter build windows --release
-
-```
-
-### Contributing & Governance (JIT Approach)
-
-We adopt a **Just-In-Time (JIT)** community governance model. As the core is currently under early active development, community standards, contribution guidelines, and governance models will be established collaboratively based on actual demand.
-
-If you are interested in contributing, co-defining governance standards, or building the project from the ground up:
-
-* Open an **Issue** or **Discussion** in this repository.
-* Contact the maintainer: `@cosmosurtada`
-
-### License
-
-This project is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see the [LICENSE](./LICENSE) file for details.
+### Contact & Support
+- Open an **Issue** or **Discussion** in this repository.
+- Contact the maintainer: `@cosmosurtada`
 
 ---
 
 ## 🇧🇷 Português
 
 ### Sobre o Projeto
+**Herrcht Metaserver** é o diretório oficial de servidores públicos do [**Herrcht**](https://github.com/herrcht), um jogo multiplayer open-source e autohospedado de estratégia e gerenciamento de civilizações.
 
-**Herrcht** é um jogo multiplayer open-source e autohospedado de estratégia e gerenciamento de civilizações, inspirado em clássicos como Ikariam e OGame.
+- **Propósito:** Fornecer uma lista curada e versionada em Git de instâncias públicas do `herrcht-server` para que os jogadores descubram servidores comunitários diretamente no `herrcht-client`.
+- **Governança (Abordagem JIT):** Como o projeto está em desenvolvimento inicial ativo, as regras de submissão, schemas de validação e padrões do diretório serão adicionados de forma incremental conforme a demanda surgir.
 
-* **Arquitetura:** Estrutura multirepositório desacoplada (backend em Java/Spring Boot no [`herrcht-server`](https://github.com/herrcht/herrcht-server), cliente em Flutter/Dart no `herrcht-client`).
-* **Filosofia:** Autoridade máxima do servidor, instâncias autohospedadas independentes e núcleo open-source sob licença AGPLv3.
-* **Guia do Jogo & Estruturas:** Acesse a **[Wiki do Herrcht Client](https://github.com/herrcht/herrcht-client/wiki)** para explicações detalhadas sobre recursos, economia da colônia e todas as 10 construções.
+### Como Submeter um Servidor Público
 
-### Como Jogar & Downloads
+1. Faça um fork deste repositório e copie `example/slug.json` para `servers/<id-do-seu-servidor>.json`.
+2. **Regra de Nome de Arquivo e ID:** `slug` representa o identificador único do seu servidor em formato amigável para URLs (`kebab-case`, ex.: `servers/meu-servidor.json`). O campo `"id"` dentro do JSON **precisa ser exatamente igual ao nome do arquivo** sem `.json` (ex.: `"id": "meu-servidor"`).
+3. Preencha os metadados do servidor:
+   - `id`: Identificador único idêntico ao nome do arquivo (`^[a-z0-9-]+$`).
+   - `name`: Nome público de exibição do servidor.
+   - `baseUrl`: URL pública HTTPS da sua instância `herrcht-server` (sem barra no final).
+   - `region`: Região física/de rede onde o servidor está hospedado (`NA`, `SA`, `EU`, `AS`, `OC` ou `GLOBAL`).
+   - `languages`: Lista de códigos de idiomas (BCP 47) tolerados/suportados para comunicação entre jogadores dentro da instância (ex.: `["en-US"]` ou `["en-US", "pt-BR"]`).
+   - `official`: Deve ser `false` para servidores mantidos pela comunidade.
+   - `description` *(opcional)*: Breve descrição da instância.
+   - `tags` *(opcional)*: Até 5 etiquetas em minúsculas.
+4. Abra um **Pull Request** para a branch `main`. Após validação e aprovação pela mantenedora, seu servidor será publicado no diretório público.
 
-* **Cliente Web Oficial (GitHub Pages):** Jogue diretamente pelo navegador em **[https://herrcht.github.io/herrcht-client/](https://herrcht.github.io/herrcht-client/)**.
-* **Binários Desktop (Linux & Windows):** Baixe os pacotes compilados na página de **[Releases](https://github.com/herrcht/herrcht-client/releases)**.
-
-### Conexão com Instâncias & Metaserver
-
-* **Descoberta de Servidores Públicos:** O cliente carrega automaticamente a lista curada de instâncias públicas do [`herrcht-metaserver`](https://github.com/herrcht/herrcht-metaserver) (`https://herrcht.github.io/herrcht-metaserver/servers.json`).
-* **Servidores Manuais:** Também é possível adicionar qualquer instância privada ou comunitária manualmente através da URL.
-* **Segurança de Conexão:** Para proteger as credenciais e tokens de sessão (`X-Auth-Token`) contra interceptação (*Man-in-the-Middle*), servidores públicos devem utilizar **HTTPS** (`HTTP` sem criptografia é permitido apenas para desenvolvimento local, como `localhost` ou `127.0.0.1`).
-
-### Compilando a partir do Código-Fonte
-
-#### Pré-requisitos
-
-* Flutter SDK `3.47.9` (ou versão stable compatível)
-
-#### Comandos de Execução e Build
-
-```bash
-# Instalar dependências e gerar arquivos de localização
-flutter pub get
-dart run tool/sync_l10n.dart
-flutter gen-l10n
-
-# Rodar análise estática e testes
-flutter analyze
-flutter test
-
-# Compilar para Web
-flutter build web --release --base-href "/"
-
-# Compilar para Desktop Linux
-flutter build linux --release
-
-# Compilar para Desktop Windows
-flutter build windows --release
-
-```
-
-### Contribuição & Governança (Abordagem JIT)
-
-Adotamos uma governança de comunidade **Just-In-Time (JIT)**. Como o núcleo está na fase inicial de desenvolvimento ativo, padrões de comunidade, guias de contribuição e modelos de governança serão definidos colaborativamente conforme a demanda surgir.
-
-Se você tem interesse em contribuir, ajudar a estruturar as diretrizes da comunidade ou construir o projeto desde a base:
-
-* Abra uma **Issue** ou **Discussion** neste repositório.
-* Entre em contato com a mantenedora: `@cosmosurtada`
-
-### Licença
-
-Este projeto está licenciado sob a **GNU Affero General Public License v3.0 (AGPL-3.0)** — consulte o arquivo [LICENSE](./LICENSE) para mais detalhes.
+### Contato & Suporte
+- Abra uma **Issue** ou **Discussion** neste repositório.
+- Entre em contato com a mantenedora: `@cosmosurtada`
