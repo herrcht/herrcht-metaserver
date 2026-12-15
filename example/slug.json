@@ -6,5 +6,8 @@
   "languages": ["en-US"],
   "official": false,
   "description": "Short description of your server rules, speed, and community focus.",
+  "descriptions": {
+    "en-US": "Short description of your server rules, speed, and community focus."
+  },
   "tags": ["community", "standard"]
 }

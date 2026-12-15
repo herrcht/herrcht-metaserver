@@ -5,6 +5,10 @@
   "region": "SA",
   "languages": ["en-US", "pt-BR"],
   "official": true,
-  "description": "Servidor oficial principal do Herrcht.",
-  "tags": ["official", "standard"]
+  "description": "Main official Herrcht server.",
+  "descriptions": {
+    "en-US": "Main official Herrcht server.",
+    "pt-BR": "Servidor oficial principal do Herrcht."
+  },
+  "tags": ["standard"]
 }

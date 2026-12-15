@@ -23,7 +23,7 @@
     },
     "region": {
       "type": "string",
-      "enum": ["NA", "SA", "EU", "AS", "OC", "GLOBAL"]
+      "enum": ["NA", "SA", "EU", "AS", "OC", "AF", "ME", "GLOBAL"]
     },
     "languages": {
       "type": "array",
@@ -42,13 +42,28 @@
       "type": "string",
       "maxLength": 200
     },
+    "descriptions": {
+      "type": "object",
+      "maxProperties": 25,
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z]{2}(-[A-Z]{2})?$": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      }
+    },
     "tags": {
       "type": "array",
       "maxItems": 5,
       "uniqueItems": true,
       "items": {
         "type": "string",
-        "pattern": "^[a-z0-9-]{2,20}$"
+        "enum": [
+          "standard",
+          "community"
+        ]
       }
     }
   }
