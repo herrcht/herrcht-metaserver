@@ -1,0 +1,36 @@
+# Development-only Docker Compose stack for herrcht-metaserver.
+#
+# Starts a PostgreSQL 17 instance for local development. Values can be
+# overridden via a `.env` file (or the environment) with sensible fallbacks.
+#
+# Usage:
+#   docker compose -f docker-compose.dev.yml up -d
+#
+# Then run the metaserver against it:
+#   DB_DRIVER=postgres \
+#   DB_DSN=postgres://metaserver:metaserver@localhost:5432/metaserver?sslmode=disable \
+#   go run ./cmd/metaserver
+
+name: herrcht-metaserver-dev
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: herrcht-metaserver-db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-metaserver}
+      POSTGRES_USER: ${POSTGRES_USER:-metaserver}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-metaserver}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-metaserver} -d $${POSTGRES_DB:-metaserver}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  postgres_data:
