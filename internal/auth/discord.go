@@ -12,9 +12,11 @@ import (
 // Default Discord API base (overridable for tests).
 const defaultDiscordAPIBase = "https://discord.com/api/v10"
 
-// discordScope requests the minimal identity scope. No email scope is
-// requested because emails are never stored.
-const discordScope = "identify"
+// discordScope requests the identity scope together with email: Discord
+// only populates the `verified` boolean in GET /users/@me when the
+// `email` scope is granted alongside `identify`. The email address
+// itself is never stored, returned, or logged.
+const discordScope = "identify email"
 
 // discordUser is the subset of the Discord user object (GET /users/@me)
 // required by the login flow.
