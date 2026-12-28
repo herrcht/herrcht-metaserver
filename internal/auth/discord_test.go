@@ -57,7 +57,7 @@ func newFakeDiscord(t *testing.T) *fakeDiscordServer {
 				"token_type":    "Bearer",
 				"expires_in":    604800,
 				"refresh_token": "discord-refresh-token-2",
-				"scope":         "identify",
+				"scope":         "identify email",
 			})
 			return
 		}
@@ -68,7 +68,7 @@ func newFakeDiscord(t *testing.T) *fakeDiscordServer {
 			"token_type":    "Bearer",
 			"expires_in":    604800,
 			"refresh_token": "discord-refresh-token-1",
-			"scope":         "identify",
+			"scope":         "identify email",
 		})
 	})
 	mux.HandleFunc("/users/@me", func(w http.ResponseWriter, r *http.Request) {
@@ -125,7 +125,7 @@ func TestDiscordAuthCodeURLParameters(t *testing.T) {
 		"client_id":             "discord-client-123",
 		"redirect_uri":          "https://meta.example.com/api/v1/auth/discord/callback",
 		"response_type":         "code",
-		"scope":                 "identify",
+		"scope":                 "identify email",
 		"state":                 "state-xyz",
 		"code_challenge":        "challenge-xyz",
 		"code_challenge_method": "S256",
