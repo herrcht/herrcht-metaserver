@@ -69,6 +69,77 @@ func TestLoadOverrides(t *testing.T) {
 	}
 }
 
+func TestLoadOIDCAndAdminAllowlist(t *testing.T) {
+	t.Setenv("OIDC_GOOGLE_CLIENT_ID", "google-client-id")
+	t.Setenv("OIDC_GOOGLE_CLIENT_SECRET", "google-client-secret")
+	t.Setenv("OIDC_DISCORD_CLIENT_ID", "discord-client-id")
+	t.Setenv("OIDC_DISCORD_CLIENT_SECRET", "discord-client-secret")
+	t.Setenv("ADMIN_ALLOWLIST", " subject-1 , subject-2 ")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() returned error: %v", err)
+	}
+	if cfg.OIDCGoogleClientID != "google-client-id" || cfg.OIDCGoogleClientSecret != "google-client-secret" {
+		t.Errorf("Google OIDC credentials not loaded: %q", cfg.OIDCGoogleClientID)
+	}
+	if cfg.OIDCDiscordClientID != "discord-client-id" || cfg.OIDCDiscordClientSecret != "discord-client-secret" {
+		t.Errorf("Discord OIDC credentials not loaded: %q", cfg.OIDCDiscordClientID)
+	}
+	want := []string{"subject-1", "subject-2"}
+	if len(cfg.AdminAllowlist) != len(want) {
+		t.Fatalf("AdminAllowlist = %v, want %v", cfg.AdminAllowlist, want)
+	}
+	for i := range want {
+		if cfg.AdminAllowlist[i] != want[i] {
+			t.Errorf("AdminAllowlist[%d] = %q, want %q", i, cfg.AdminAllowlist[i], want[i])
+		}
+	}
+}
+
+func TestLoadOIDCCredentialsDefaultEmpty(t *testing.T) {
+	t.Setenv("OIDC_GOOGLE_CLIENT_ID", "")
+	t.Setenv("OIDC_GOOGLE_CLIENT_SECRET", "")
+	t.Setenv("OIDC_DISCORD_CLIENT_ID", "")
+	t.Setenv("OIDC_DISCORD_CLIENT_SECRET", "")
+	t.Setenv("ADMIN_ALLOWLIST", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() returned error: %v", err)
+	}
+	if cfg.OIDCGoogleClientID != "" || cfg.OIDCGoogleClientSecret != "" ||
+		cfg.OIDCDiscordClientID != "" || cfg.OIDCDiscordClientSecret != "" {
+		t.Errorf("OIDC credentials should default to empty, got %+v", cfg)
+	}
+	if len(cfg.AdminAllowlist) != 0 {
+		t.Errorf("AdminAllowlist = %v, want empty", cfg.AdminAllowlist)
+	}
+}
+
+func TestValidateOIDCCredentialsMustBePaired(t *testing.T) {
+	cfg := validDevConfig()
+	cfg.OIDCGoogleClientID = "client-id-only"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "OIDC_GOOGLE") {
+		t.Errorf("Validate(id-only Google creds) = %v, want pairing error", err)
+	}
+
+	cfg = validDevConfig()
+	cfg.OIDCDiscordClientSecret = "secret-only"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "OIDC_DISCORD") {
+		t.Errorf("Validate(secret-only Discord creds) = %v, want pairing error", err)
+	}
+
+	cfg = validDevConfig()
+	cfg.OIDCGoogleClientID = "id"
+	cfg.OIDCGoogleClientSecret = "secret"
+	cfg.OIDCDiscordClientID = "id"
+	cfg.OIDCDiscordClientSecret = "secret"
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("Validate(paired creds) = %v, want nil", err)
+	}
+}
+
 func TestValidateErrors(t *testing.T) {
 	tests := []struct {
 		name    string
