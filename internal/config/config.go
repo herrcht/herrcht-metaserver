@@ -3,10 +3,14 @@
 package config
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // EnvName is the set of supported deployment environments.
@@ -43,7 +47,25 @@ type Config struct {
 	OIDCDiscordClientSecret string
 	// AdminAllowlist lists the OIDC subject IDs granted catalog admin
 	// rights (e.g. managing the `official` flag and moderating content).
+	// RBAC itself is out of scope until a later issue; the value is loaded
+	// but not yet consumed.
 	AdminAllowlist []string
+	// AuthCookieSecret is the key material used to seal and open the
+	// encrypted HTTP-only authentication cookies (AES-256-GCM via HKDF).
+	// Sourced from SESSION_SECRET (or AUTH_COOKIE_SECRET as a fallback).
+	// Required in production; generated ephemerally in development when
+	// unset, which invalidates cookies across restarts.
+	AuthCookieSecret string
+	// CookieSecure controls the Secure flag on auth cookies. Defaults to
+	// true in production and false otherwise; override with COOKIE_SECURE.
+	CookieSecure bool
+	// CookieSameSite is the SameSite attribute for auth cookies:
+	// "Lax" (default), "Strict", or "None". "None" requires CookieSecure.
+	CookieSameSite string
+	// AuthRefreshInterval is how old an access token may become before a
+	// transparent refresh is attempted while a refresh token is available.
+	// Zero disables proactive refresh; expiry-based refresh always applies.
+	AuthRefreshInterval time.Duration
 	// AppEnv identifies the deployment environment.
 	AppEnv EnvName
 }
@@ -51,6 +73,16 @@ type Config struct {
 // Load reads configuration from environment variables and validates it.
 // Unset variables fall back to sane local-development defaults.
 func Load() (Config, error) {
+	cookieSecure, err := loadCookieSecure(getEnv("COOKIE_SECURE", ""))
+	if err != nil {
+		return Config{}, err
+	}
+	refreshInterval, err := time.ParseDuration(getEnv("AUTH_REFRESH_INTERVAL", "30m"))
+	if err != nil {
+		return Config{}, fmt.Errorf("config: AUTH_REFRESH_INTERVAL is not a valid duration (got %q)",
+			getEnv("AUTH_REFRESH_INTERVAL", "30m"))
+	}
+
 	cfg := Config{
 		HTTPAddr:                getEnv("HTTP_ADDR", ":8080"),
 		PublicBaseURL:           getEnv("PUBLIC_BASE_URL", "http://localhost:8080"),
@@ -62,12 +94,50 @@ func Load() (Config, error) {
 		OIDCDiscordClientID:     getEnv("OIDC_DISCORD_CLIENT_ID", ""),
 		OIDCDiscordClientSecret: getEnv("OIDC_DISCORD_CLIENT_SECRET", ""),
 		AdminAllowlist:          splitList(getEnv("ADMIN_ALLOWLIST", "")),
+		AuthCookieSecret:        loadCookieSecret(),
+		CookieSecure:            cookieSecure,
+		CookieSameSite:          getEnv("COOKIE_SAMESITE", "Lax"),
+		AuthRefreshInterval:     refreshInterval,
 		AppEnv:                  EnvName(getEnv("APP_ENV", string(EnvDevelopment))),
 	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// loadCookieSecret resolves the auth cookie encryption secret from
+// SESSION_SECRET, falling back to AUTH_COOKIE_SECRET. When unset outside
+// production an ephemeral random secret is generated so local development
+// keeps working without setup (cookies then do not survive restarts).
+func loadCookieSecret() string {
+	if secret := getEnv("SESSION_SECRET", ""); secret != "" {
+		return secret
+	}
+	if secret := getEnv("AUTH_COOKIE_SECRET", ""); secret != "" {
+		return secret
+	}
+	if env := EnvName(getEnv("APP_ENV", string(EnvDevelopment))); env == EnvProduction {
+		return "" // rejected by Validate.
+	}
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "" // crypto/rand failure: production rejects, dev degrades.
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// loadCookieSecure parses the optional COOKIE_SECURE override. When unset,
+// cookies are Secure in production and not in other environments.
+func loadCookieSecure(raw string) (bool, error) {
+	if raw == "" {
+		return EnvName(getEnv("APP_ENV", string(EnvDevelopment))) == EnvProduction, nil
+	}
+	secure, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("config: COOKIE_SECURE must be a boolean (got %q)", raw)
+	}
+	return secure, nil
 }
 
 // Validate checks the configuration for internal consistency and enforces
@@ -98,6 +168,24 @@ func (c Config) Validate() error {
 	}
 	if (c.OIDCDiscordClientID == "") != (c.OIDCDiscordClientSecret == "") {
 		return fmt.Errorf("config: OIDC_DISCORD_CLIENT_ID and OIDC_DISCORD_CLIENT_SECRET must be set together")
+	}
+
+	// Stateless auth cookies are sealed with AuthCookieSecret; production
+	// must provision a stable secret, otherwise every restart (and every
+	// instance behind a load balancer) would invalidate all sessions.
+	if c.AppEnv == EnvProduction && c.AuthCookieSecret == "" {
+		return fmt.Errorf("config: SESSION_SECRET is required in production (AUTH_COOKIE_SECRET accepted as a fallback)")
+	}
+	switch c.CookieSameSite {
+	case "Lax", "Strict", "None":
+	default:
+		return fmt.Errorf("config: COOKIE_SAMESITE must be \"Lax\", \"Strict\", or \"None\" (got %q)", c.CookieSameSite)
+	}
+	if c.CookieSameSite == "None" && !c.CookieSecure {
+		return fmt.Errorf("config: COOKIE_SAMESITE \"None\" requires COOKIE_SECURE=true")
+	}
+	if c.AuthRefreshInterval < 0 {
+		return fmt.Errorf("config: AUTH_REFRESH_INTERVAL must not be negative")
 	}
 
 	parsed, err := url.Parse(c.PublicBaseURL)

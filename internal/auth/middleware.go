@@ -1,0 +1,108 @@
+package auth
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"strings"
+)
+
+// sessionKey is the context key under which an authenticated Session is
+// stored by the middleware.
+type sessionKey struct{}
+
+// Middleware adapts the authentication Service to HTTP handlers.
+type Middleware struct {
+	svc    *Service
+	logger *slog.Logger
+}
+
+// NewMiddleware builds the auth middleware for a service.
+func NewMiddleware(svc *Service, logger *slog.Logger) *Middleware {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Middleware{svc: svc, logger: logger}
+}
+
+// UserFromContext returns the authenticated session stored by RequireUser.
+func UserFromContext(ctx context.Context) (*Session, bool) {
+	session, ok := ctx.Value(sessionKey{}).(*Session)
+	return session, ok
+}
+
+// RequireUser authenticates the request via the encrypted session cookie,
+// refreshing and rotating tokens as needed. Unauthenticated requests
+// receive an RFC 9457 401 problem document — or a 302 redirect to /login
+// for browser navigations (Accept: text/html) — and any stale auth cookies
+// are cleared.
+func (m *Middleware) RequireUser(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		session, rotated, err := m.svc.Authenticate(r.Context(), r)
+		if rotated != nil {
+			http.SetCookie(w, rotated)
+		}
+		if err != nil {
+			m.clearAuth(w)
+			if wantsHTMLNavigation(r) {
+				http.Redirect(w, r, "/login", http.StatusFound)
+				return
+			}
+			WriteProblem(w, http.StatusUnauthorized, "Unauthorized",
+				"Authentication is required or has expired.")
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, session)))
+	})
+}
+
+// OptionalUser injects the authenticated session into the request context
+// when a valid cookie is present and never rejects the request. Stale
+// cookies are cleared so browsers do not keep retrying dead sessions.
+func (m *Middleware) OptionalUser(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		session, rotated, err := m.svc.Authenticate(r.Context(), r)
+		if rotated != nil {
+			http.SetCookie(w, rotated)
+		}
+		if err == nil && session != nil {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, session)))
+			return
+		}
+		m.clearAuth(w)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// clearAuth writes the cookie-clearing Set-Cookie headers.
+func (m *Middleware) clearAuth(w http.ResponseWriter) {
+	for _, cookie := range m.svc.ClearCookies() {
+		http.SetCookie(w, cookie)
+	}
+}
+
+// wantsHTMLNavigation reports whether the request looks like a browser
+// navigation rather than an API call.
+func wantsHTMLNavigation(r *http.Request) bool {
+	accept := r.Header.Get("Accept")
+	return strings.Contains(accept, "text/html") && !strings.Contains(accept, "application/json")
+}
+
+// WriteProblem writes a minimal RFC 9457 problem+json document. It mirrors
+// the helper in the HTTP package without creating an import cycle.
+func WriteProblem(w http.ResponseWriter, status int, title, detail string) {
+	w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(struct {
+		Type   string `json:"type"`
+		Title  string `json:"title"`
+		Status int    `json:"status"`
+		Detail string `json:"detail,omitempty"`
+	}{
+		Type:   "about:blank",
+		Title:  title,
+		Status: status,
+		Detail: detail,
+	})
+}

@@ -2,14 +2,16 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 )
 
-// expectedTables lists the tables created by migration 001 on every driver.
+// expectedTables lists the tables present after all migrations on every
+// driver. The `sessions` table was removed by migration 002 (stateless
+// auth): sessions live exclusively in encrypted HTTP-only cookies.
 var expectedTables = []string{
 	"users",
-	"sessions",
 	"servers",
 	"server_votes",
 	"server_comments",
@@ -33,13 +35,181 @@ func TestOpenAppliesMigrations(t *testing.T) {
 			t.Errorf("table %q was not created by migrations", table)
 		}
 	}
-	// Migration 001 must be recorded exactly once.
+	// Migration 002 must be recorded exactly once.
 	var count int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = 1`).Scan(&count); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = 2`).Scan(&count); err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
 	if count != 1 {
-		t.Errorf("schema_migrations rows for version 1 = %d, want 1", count)
+		t.Errorf("schema_migrations rows for version 2 = %d, want 1", count)
+	}
+}
+
+func TestSessionsTableRemoved(t *testing.T) {
+	db := openTestDB(t)
+	if tableExists(t, db, "sessions") {
+		t.Errorf("sessions table still exists after migrations; stateless auth requires its removal")
+	}
+}
+
+func TestUsersSchemaMinimal(t *testing.T) {
+	db := openTestDB(t)
+	columns := userColumns(t, db)
+	wantColumns := map[string]bool{
+		"id": true, "provider": true, "provider_user_id": true,
+		"display_name": true, "avatar_url": true,
+		"created_at": true, "updated_at": true,
+	}
+	for name := range columns {
+		if !wantColumns[name] {
+			t.Errorf("unexpected users column %q (no admin flags, emails, or tokens allowed)", name)
+		}
+		delete(wantColumns, name)
+	}
+	for name := range wantColumns {
+		t.Errorf("users column %q is missing", name)
+	}
+}
+
+// userColumns returns the set of column names of the users table.
+func userColumns(t *testing.T, db *DB) map[string]bool {
+	t.Helper()
+	rows, err := db.Query(`SELECT name FROM pragma_table_info('users')`)
+	if err != nil {
+		t.Fatalf("pragma_table_info(users): %v", err)
+	}
+	defer rows.Close()
+	columns := make(map[string]bool)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan column: %v", err)
+		}
+		columns[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate columns: %v", err)
+	}
+	return columns
+}
+
+func TestMigrateFromLegacySchema(t *testing.T) {
+	// Simulate a database created before migration 002: the legacy users
+	// table (subject_id, is_admin, non-null avatar_url), the sessions
+	// table, and version 1 recorded in schema_migrations.
+	db := openTestDB(t)
+	ctx := context.Background()
+
+	// Drop the tables migration 002 expects to transform and recreate
+	// them in their legacy shape.
+	if _, err := db.ExecContext(ctx, `DROP TABLE server_comments`); err != nil {
+		t.Fatalf("drop server_comments: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `DROP TABLE server_votes`); err != nil {
+		t.Fatalf("drop server_votes: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `DROP TABLE servers`); err != nil {
+		t.Fatalf("drop servers: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `DROP TABLE users`); err != nil {
+		t.Fatalf("drop users: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version = 2`); err != nil {
+		t.Fatalf("delete migration 2 record: %v", err)
+	}
+	legacy := `
+		CREATE TABLE users (
+			id           INTEGER PRIMARY KEY AUTOINCREMENT,
+			provider     TEXT NOT NULL CHECK (provider IN ('google', 'discord')),
+			subject_id   TEXT NOT NULL,
+			display_name TEXT NOT NULL DEFAULT '',
+			avatar_url   TEXT NOT NULL DEFAULT '',
+			is_admin     INTEGER NOT NULL DEFAULT 0,
+			created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+			UNIQUE (provider, subject_id)
+		);
+		CREATE TABLE sessions (
+			id         TEXT PRIMARY KEY,
+			user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+			expires_at TEXT NOT NULL,
+			created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+		);
+		CREATE TABLE servers (
+			id                INTEGER PRIMARY KEY AUTOINCREMENT,
+			owner_id          INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+			name              TEXT NOT NULL,
+			base_url          TEXT NOT NULL,
+			region            TEXT NOT NULL DEFAULT '',
+			languages_json    TEXT NOT NULL DEFAULT '[]',
+			descriptions_json TEXT NOT NULL DEFAULT '{}',
+			tags_json         TEXT NOT NULL DEFAULT '[]',
+			official          INTEGER NOT NULL DEFAULT 0,
+			created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+			updated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+		);
+		CREATE TABLE server_votes (
+			server_id  INTEGER NOT NULL REFERENCES servers (id) ON DELETE CASCADE,
+			user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+			value      INTEGER NOT NULL CHECK (value IN (-1, 1)),
+			updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+			PRIMARY KEY (server_id, user_id)
+		);
+		CREATE TABLE server_comments (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			server_id  INTEGER NOT NULL REFERENCES servers (id) ON DELETE CASCADE,
+			user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+			body       TEXT NOT NULL,
+			deleted_at TEXT,
+			created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+		);
+		INSERT INTO users (provider, subject_id, display_name, avatar_url, is_admin)
+		    VALUES ('google', 'legacy-subject', 'Legacy User', '', 1);
+		INSERT INTO sessions (id, user_id, expires_at) VALUES ('sess-1', 1, '2026-01-01T00:00:00Z');
+	`
+	if _, err := db.ExecContext(ctx, legacy); err != nil {
+		t.Fatalf("create legacy schema: %v", err)
+	}
+
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate() from legacy schema returned error: %v", err)
+	}
+
+	if tableExists(t, db, "sessions") {
+		t.Errorf("sessions table survived migration 002")
+	}
+	// The legacy row must have been migrated onto the new schema.
+	var (
+		providerUserID string
+		displayName    string
+		avatar         sql.NullString
+		updatedAt      string
+	)
+	err := db.QueryRow(`SELECT provider_user_id, display_name, avatar_url, updated_at
+		FROM users WHERE provider = 'google' AND provider_user_id = 'legacy-subject'`).
+		Scan(&providerUserID, &displayName, &avatar, &updatedAt)
+	if err != nil {
+		t.Fatalf("query migrated user: %v", err)
+	}
+	if providerUserID != "legacy-subject" {
+		t.Errorf("provider_user_id = %q, want the migrated subject ID", providerUserID)
+	}
+	if displayName != "Legacy User" {
+		t.Errorf("display_name = %q, want %q", displayName, "Legacy User")
+	}
+	if avatar.Valid {
+		t.Errorf("avatar_url = %q, want NULL (empty legacy avatars normalize to NULL)", avatar.String)
+	}
+	if updatedAt == "" {
+		t.Errorf("updated_at is empty after migration")
+	}
+	// The is_admin column must be gone.
+	if userColumns(t, db)["is_admin"] {
+		t.Errorf("is_admin column survived migration 002; RBAC is out of scope")
+	}
+	// Foreign keys must still work against the rebuilt users table.
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO servers (owner_id, name, base_url) VALUES (1, 'Test Server', 'https://play.example.com')`); err != nil {
+		t.Errorf("insert server after migration: %v", err)
 	}
 }
 
@@ -55,8 +225,8 @@ func TestMigrateIsIdempotent(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
-	if count != 1 {
-		t.Errorf("schema_migrations rows after repeated Migrate() = %d, want 1", count)
+	if count != 2 {
+		t.Errorf("schema_migrations rows after repeated Migrate() = %d, want 2 (one per migration)", count)
 	}
 }
 
@@ -125,7 +295,7 @@ func TestVoteValueCheckConstraint(t *testing.T) {
 
 	// Insert a user and a server, then verify the value check constraint.
 	if _, err := db.ExecContext(ctx,
-		`INSERT INTO users (provider, subject_id, display_name) VALUES ('google', 'subject-1', 'Tester')`); err != nil {
+		`INSERT INTO users (provider, provider_user_id, display_name) VALUES ('google', 'subject-1', 'Tester')`); err != nil {
 		t.Fatalf("insert user: %v", err)
 	}
 	if _, err := db.ExecContext(ctx,
@@ -152,12 +322,17 @@ func TestUserUniqueProviderSubject(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()
 	if _, err := db.ExecContext(ctx,
-		`INSERT INTO users (provider, subject_id, display_name) VALUES ('discord', 'abc', 'A')`); err != nil {
+		`INSERT INTO users (provider, provider_user_id, display_name) VALUES ('discord', 'abc', 'A')`); err != nil {
 		t.Fatalf("insert user: %v", err)
 	}
 	if _, err := db.ExecContext(ctx,
-		`INSERT INTO users (provider, subject_id, display_name) VALUES ('discord', 'abc', 'B')`); err == nil {
-		t.Errorf("duplicate (provider, subject_id) insert succeeded, want unique violation")
+		`INSERT INTO users (provider, provider_user_id, display_name) VALUES ('discord', 'abc', 'B')`); err == nil {
+		t.Errorf("duplicate (provider, provider_user_id) insert succeeded, want unique violation")
+	}
+	// The same provider ID under a different provider is a distinct user.
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO users (provider, provider_user_id, display_name) VALUES ('google', 'abc', 'C')`); err != nil {
+		t.Errorf("cross-provider insert of same ID: %v", err)
 	}
 }
 

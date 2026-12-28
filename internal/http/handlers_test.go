@@ -29,9 +29,8 @@ func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-func testRouter(t *testing.T, pinger Pinger) http.Handler {
-	t.Helper()
-	cfg := config.Config{
+func testConfig() config.Config {
+	return config.Config{
 		HTTPAddr:           ":8080",
 		PublicBaseURL:      "http://localhost:8080",
 		DBDriver:           "sqlite",
@@ -39,7 +38,11 @@ func testRouter(t *testing.T, pinger Pinger) http.Handler {
 		CORSAllowedOrigins: []string{"https://app.example.com"},
 		AppEnv:             config.EnvDevelopment,
 	}
-	return NewRouter(cfg, testLogger(), pinger)
+}
+
+func testRouter(t *testing.T, pinger Pinger) http.Handler {
+	t.Helper()
+	return NewRouter(testConfig(), testLogger(), pinger, nil)
 }
 
 func TestHealthzReturnsOK(t *testing.T) {

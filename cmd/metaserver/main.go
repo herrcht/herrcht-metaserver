@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/herrcht/herrcht-metaserver/internal/auth"
 	"github.com/herrcht/herrcht-metaserver/internal/config"
 	metaserverhttp "github.com/herrcht/herrcht-metaserver/internal/http"
 	"github.com/herrcht/herrcht-metaserver/internal/storage"
@@ -54,9 +55,27 @@ func run(logger *slog.Logger) error {
 	defer db.Close()
 	logger.Info("database_connected", "driver", db.Driver())
 
+	// Stateless OIDC/OAuth2 authentication: sessions live exclusively in
+	// encrypted HTTP-only cookies; only the minimal user profile is
+	// persisted.
+	authSvc, err := auth.NewService(auth.Config{
+		GoogleClientID:      cfg.OIDCGoogleClientID,
+		GoogleClientSecret:  cfg.OIDCGoogleClientSecret,
+		DiscordClientID:     cfg.OIDCDiscordClientID,
+		DiscordClientSecret: cfg.OIDCDiscordClientSecret,
+		PublicBaseURL:       cfg.PublicBaseURL,
+		CookieSecret:        cfg.AuthCookieSecret,
+		CookieSecure:        cfg.CookieSecure,
+		CookieSameSite:      cfg.CookieSameSite,
+		RefreshInterval:     cfg.AuthRefreshInterval,
+	}, storage.NewUserRepository(db), logger)
+	if err != nil {
+		return err
+	}
+
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           metaserverhttp.NewRouter(cfg, logger, db),
+		Handler:           metaserverhttp.NewRouter(cfg, logger, db, authSvc),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,

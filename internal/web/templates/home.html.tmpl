@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="csrf-token" content="{{.CSRFToken}}">
+	<title>Herrcht Metaserver</title>
+	<style>
+		:root { color-scheme: light dark; }
+		body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.5; }
+		.card { border: 1px solid rgba(128, 128, 128, 0.35); border-radius: 0.5rem; padding: 1.5rem; }
+		.profile { display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem; }
+		.profile img { width: 3rem; height: 3rem; border-radius: 50%; object-fit: cover; }
+		.button { display: inline-block; padding: 0.5rem 1rem; border-radius: 0.375rem; border: 1px solid rgba(128, 128, 128, 0.5); background: transparent; color: inherit; text-decoration: none; cursor: pointer; font: inherit; }
+		.button:hover { border-color: currentColor; }
+		.muted { opacity: 0.7; }
+		p { margin: 0.5rem 0; }
+	</style>
+</head>
+<body>
+	<main class="card">
+		<h1>Herrcht Metaserver</h1>
+		{{if .User}}
+		<div class="profile">
+			{{if .User.AvatarURL}}<img src="{{.User.AvatarURL}}" alt="" referrerpolicy="no-referrer">{{end}}
+			<div>
+				<p>Signed in as <strong>{{.User.DisplayName}}</strong></p>
+				<p class="muted">Provider: {{.User.Provider}}</p>
+			</div>
+		</div>
+		<form id="logout-form">
+			<button class="button" type="submit">Log out</button>
+		</form>
+		{{else}}
+		<p>You are browsing the public catalog. Sign in to vote, comment, and submit servers.</p>
+		<p><a class="button" href="/login">Sign in</a></p>
+		{{end}}
+	</main>
+	{{if .User}}
+	<script>
+		document.getElementById('logout-form').addEventListener('submit', async function (event) {
+			event.preventDefault();
+			var token = document.querySelector('meta[name="csrf-token"]').content;
+			try {
+				var response = await fetch('/api/v1/auth/logout', {
+					method: 'POST',
+					headers: { 'X-CSRF-Token': token },
+					credentials: 'same-origin'
+				});
+				if (response.ok) { window.location.reload(); }
+			} catch (err) {
+				window.location.reload();
+			}
+		});
+	</script>
+	{{end}}
+</body>
+</html>
