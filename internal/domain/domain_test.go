@@ -1,0 +1,161 @@
+package domain
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestValidateProvider(t *testing.T) {
+	for _, p := range []string{ProviderGoogle, ProviderDiscord} {
+		if err := ValidateProvider(p); err != nil {
+			t.Errorf("ValidateProvider(%q) = %v, want nil", p, err)
+		}
+	}
+	for _, p := range []string{"", "github", "Google"} {
+		if err := ValidateProvider(p); err == nil {
+			t.Errorf("ValidateProvider(%q) = nil, want error", p)
+		}
+	}
+}
+
+func TestValidateVoteValue(t *testing.T) {
+	if err := ValidateVoteValue(1); err != nil {
+		t.Errorf("ValidateVoteValue(1) = %v, want nil", err)
+	}
+	if err := ValidateVoteValue(-1); err != nil {
+		t.Errorf("ValidateVoteValue(-1) = %v, want nil", err)
+	}
+	for _, v := range []int{0, 2, -2, 100} {
+		if err := ValidateVoteValue(v); err == nil {
+			t.Errorf("ValidateVoteValue(%d) = nil, want error", v)
+		}
+	}
+}
+
+func TestNormalizeTags(t *testing.T) {
+	got, err := NormalizeTags([]string{" PVP ", "pvp", "Hardcore", "role-play", "minigames_2"})
+	if err != nil {
+		t.Fatalf("NormalizeTags() returned error: %v", err)
+	}
+	want := []string{"pvp", "hardcore", "role-play", "minigames_2"}
+	if len(got) != len(want) {
+		t.Fatalf("NormalizeTags() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("NormalizeTags()[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestNormalizeTagsRejectsInvalid(t *testing.T) {
+	tests := []struct {
+		name string
+		tags []string
+	}{
+		{"too many", []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"}},
+		{"invalid characters", []string{"pvp server!"}},
+		{"leading separator", []string{"-pvp"}},
+		{"too long", []string{strings.Repeat("a", MaxTagLength+1)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := NormalizeTags(tt.tags); err == nil {
+				t.Errorf("NormalizeTags(%v) = nil, want error", tt.tags)
+			}
+		})
+	}
+}
+
+func TestValidateDescriptions(t *testing.T) {
+	valid := map[string]string{"en": "A great server", "pt-BR": "Um ótimo servidor"}
+	if err := ValidateDescriptions(valid); err != nil {
+		t.Errorf("ValidateDescriptions() = %v, want nil", err)
+	}
+	invalid := map[string]string{
+		"english":  "not a language code",
+		"":         "empty key",
+		"en":       "",
+		"de":       strings.Repeat("x", MaxDescriptionLen+1),
+		"zh-Hansx": strings.Repeat("x", 10),
+	}
+	if err := ValidateDescriptions(invalid); err == nil {
+		t.Errorf("ValidateDescriptions(%v) = nil, want error", invalid)
+	}
+	if err := ValidateDescriptions(nil); err == nil {
+		t.Errorf("ValidateDescriptions(nil) = nil, want error")
+	}
+}
+
+func TestValidateLanguages(t *testing.T) {
+	if err := ValidateLanguages([]string{"en", "pt-BR"}); err != nil {
+		t.Errorf("ValidateLanguages() = %v, want nil", err)
+	}
+	if err := ValidateLanguages(nil); err == nil {
+		t.Errorf("ValidateLanguages(nil) = nil, want error")
+	}
+	if err := ValidateLanguages([]string{"en", "en"}); err == nil {
+		t.Errorf("ValidateLanguages(duplicates) = nil, want error")
+	}
+	if err := ValidateLanguages([]string{"english"}); err == nil {
+		t.Errorf("ValidateLanguages(invalid code) = nil, want error")
+	}
+}
+
+func TestValidateName(t *testing.T) {
+	if err := ValidateName(" Herrcht PvP "); err != nil {
+		t.Errorf("ValidateName() = %v, want nil", err)
+	}
+	if err := ValidateName("   "); err == nil {
+		t.Errorf("ValidateName(blank) = nil, want error")
+	}
+	if err := ValidateName(strings.Repeat("x", MaxNameLength+1)); err == nil {
+		t.Errorf("ValidateName(too long) = nil, want error")
+	}
+}
+
+func TestValidateBaseURL(t *testing.T) {
+	// Production rules: https only, no private hosts.
+	if err := ValidateBaseURL("https://play.example.com:25565", false); err != nil {
+		t.Errorf("ValidateBaseURL(public https) = %v, want nil", err)
+	}
+	for _, raw := range []string{
+		"http://play.example.com",
+		"https://localhost:8080",
+		"https://127.0.0.1:8080",
+		"https://192.168.1.10",
+		"https://10.0.0.5",
+		"https://172.16.0.1",
+		"ftp://example.com",
+		"not-a-url",
+		"",
+	} {
+		if err := ValidateBaseURL(raw, false); err == nil {
+			t.Errorf("ValidateBaseURL(%q, production) = nil, want error", raw)
+		}
+	}
+	// Local development rules allow plain http to loopback.
+	if err := ValidateBaseURL("http://localhost:25565", true); err != nil {
+		t.Errorf("ValidateBaseURL(local http) = %v, want nil", err)
+	}
+	if err := ValidateBaseURL("http://127.0.0.1:25565", true); err != nil {
+		t.Errorf("ValidateBaseURL(local loopback) = %v, want nil", err)
+	}
+	// Even in development, private LAN addresses are rejected.
+	if err := ValidateBaseURL("http://192.168.1.10:25565", true); err == nil {
+		t.Errorf("ValidateBaseURL(private LAN, development) = nil, want error")
+	}
+}
+
+func TestSessionExpired(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	session := Session{ExpiresAt: now.Add(time.Hour)}
+	if session.Expired(now) {
+		t.Errorf("Expired() = true for future session, want false")
+	}
+	session.ExpiresAt = now.Add(-time.Second)
+	if !session.Expired(now) {
+		t.Errorf("Expired() = false for past session, want true")
+	}
+}

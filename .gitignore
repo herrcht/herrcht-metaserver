@@ -2,3 +2,20 @@ dist/
 __pycache__/
 *.pyc
 .venv/
+
+# Go build artifacts
+bin/
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-*
+
+# Local environment & secrets
+.env
+.env.*
+!.env.example
+
+# Session logs (never commit)
+session-*.md
