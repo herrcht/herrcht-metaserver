@@ -48,6 +48,15 @@ docs/
 * **Avatars:**
 * `GET /api/v1/avatars/preview` (query params; renders a catalog configuration as `image/svg+xml`)
 * `GET /api/v1/avatars/{userID}` (renders the account's stored avatar)
+* **Admin RBAC (permission-gated; mutations CSRF-protected):**
+* `GET /api/v1/admin/permissions` (`ROLE_VIEW`; the permission catalog)
+* `GET /api/v1/admin/roles` / `GET /api/v1/admin/roles/{id}` (`ROLE_VIEW`; roles with permissions and user counts)
+* `POST /api/v1/admin/roles` (`ROLE_CREATE`; code, name, description, priority, permissions[])
+* `PATCH /api/v1/admin/roles/{id}` (`ROLE_UPDATE`; name, description, priority, replacement permissions[]; code immutable)
+* `DELETE /api/v1/admin/roles/{id}` (`ROLE_DELETE`; `409` for system or still-assigned roles)
+* `GET /api/v1/admin/users?query=&page=&size=` (`USER_SEARCH`; case-insensitive paginated search by display name or exact ID)
+* `GET /api/v1/admin/users/{id}` (`USER_VIEW`; minimal profile + roles + effective permissions)
+* `PUT /api/v1/admin/users/{id}/roles` (`USER_ASSIGN_ROLE`; replace global role assignments; `409` when it would demote the last admin)
 
 ### Authentication (Internal Accounts + JWT)
 
@@ -94,16 +103,30 @@ docs/
 * `POST /api/v1/servers/{id}/comments` (authenticated)
 * `DELETE /api/v1/servers/{id}/comments/{commentId}` (author, server owner, or admin)
 
+### RBAC (Global, Permission-Based)
+
+* Every privileged action is an explicit `Permission` (`ROLE_VIEW`, `ROLE_CREATE`, `ROLE_UPDATE`, `ROLE_DELETE`, `USER_VIEW`, `USER_SEARCH`, `USER_ASSIGN_ROLE`, `SERVER_CREATE`, `SERVER_UPDATE_ANY`, `SERVER_DELETE_ANY`, `SERVER_SET_OFFICIAL`, `COMMENT_DELETE_ANY`), seeded by migration `005_rbac`.
+* **Roles** group permissions. Built-in system roles: `USER` (default for new accounts — seeded with `SERVER_CREATE`), `MODERATOR` (content moderation + `USER_VIEW`/`USER_SEARCH`), `ADMIN` (every permission). System roles cannot be deleted or renamed; role codes are uppercase slugs, immutable after creation.
+* **Global assignments** live in `user_roles` (composite PK, `assigned_by` audit column kept on user deletion). New accounts are backfilled to `USER`; registration assigns the default role in the same transaction path as the identity insert.
+* **Enforcement:** `auth.Middleware.RequirePermission(code)` wraps every admin route (after `RequireUser`): `401` unauthenticated, RFC 9457 `403` without the permission. Effective permissions are the union of the assigned roles' grants, read fresh from the database on every check, so revocations take effect on the next request.
+* **Anti-lockout & safety:** the `ADMIN` role must always retain `ROLE_UPDATE` and `USER_ASSIGN_ROLE` (protected updates answer `409`); the `ADMIN` role cannot be removed from the last remaining admin user (`409`); system and still-assigned roles cannot be deleted (`409`). All role CRUD and assignment changes are audit-logged via `log/slog` with zero-PII fields (action, actor user ID, target role/user ID).
+* **Bootstrap:** `ADMIN_ALLOWLIST` (configuration, never code) seeds the first administrators at startup; entries are `provider:subject` or bare subjects matched against any provider. Unregistered identities are skipped — an existing admin grants `ADMIN` later from the UI.
+* **Admin UI:** `/admin/rbac` (visible in the navigation only with `ROLE_VIEW`/`USER_VIEW`/`USER_SEARCH`; localized `403` otherwise) with role CRUD (permission checkboxes) and user lookup/assignment sections; fully localized (`en`/`pt`), themed, and responsive per the shared stylesheet rules.
+
 ## Database Tables
 
 * `users` (id, display_name — validated length/charset, avatar_config — JSON catalog selection, theme_preference — CHECK light/dark/system, preferred_language — validated against the i18n registry, created_at, updated_at) — internal account only: no provider columns, no emails, no provider tokens, no admin flags.
 * `user_identities` (id, user_id → users ON DELETE CASCADE, provider ∈ {google, discord}, provider_user_id, created_at — unique `(provider, provider_user_id)`, unique `(user_id, provider)`).
 * `refresh_tokens` (id, user_id → users ON DELETE CASCADE, token_hash — UNIQUE SHA-256 hex of the opaque refresh token, never plaintext, expires_at, revoked_at nullable, created_at).
+* `permissions` (code PK — uppercase snake_case, description NOT NULL, created_at).
+* `roles` (id, code UNIQUE — uppercase slug, name NOT NULL, description nullable, is_system NOT NULL DEFAULT false, priority NOT NULL DEFAULT 0, created_at, updated_at).
+* `role_permissions` (role_id → roles ON DELETE CASCADE, permission_code → permissions ON DELETE CASCADE — composite PK).
+* `user_roles` (user_id → users ON DELETE CASCADE, role_id → roles ON DELETE RESTRICT, assigned_by → users ON DELETE SET NULL nullable, assigned_at — composite PK).
 * `servers` (id, owner_id, name, base_url, region, languages_json, descriptions_json, tags_json, official, created_at, updated_at)
 * `server_votes` (server_id, user_id, value, updated_at — unique `(server_id, user_id)`)
 * `server_comments` (id, server_id, user_id, body, deleted_at, created_at)
 
-> Migration history: `001_init` created the original profile-based schema; `002_stateless_auth` dropped `sessions` and trimmed `users` to the stateless-auth minimal profile; `003_accounts_and_identities` rebuilt `users` into pure internal accounts, added `user_identities` and `refresh_tokens`, and backfilled legacy rows (one identity each, default avatar configuration, empty display names normalized to `Explorer`); `004_user_preferences` added the `theme_preference` and `preferred_language` columns (defaults backfill every existing row).
+> Migration history: `001_init` created the original profile-based schema; `002_stateless_auth` dropped `sessions` and trimmed `users` to the stateless-auth minimal profile; `003_accounts_and_identities` rebuilt `users` into pure internal accounts, added `user_identities` and `refresh_tokens`, and backfilled legacy rows (one identity each, default avatar configuration, empty display names normalized to `Explorer`); `004_user_preferences` added the `theme_preference` and `preferred_language` columns (defaults backfill every existing row); `005_rbac` added the permission catalog, roles, grants, and global assignments with idempotent seeds (system roles, grants, `USER` backfill for role-less accounts).
 
 ## Security Baseline
 

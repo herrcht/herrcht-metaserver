@@ -45,6 +45,15 @@ func TestCreateUserWithIdentity(t *testing.T) {
 	if identity.UserID != user.ID {
 		t.Errorf("identity.UserID = %d, want %d", identity.UserID, user.ID)
 	}
+	// Registration assigns the default USER role in the same transaction.
+	var roleCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+		WHERE ur.user_id = ? AND r.code = 'USER'`, user.ID).Scan(&roleCount); err != nil {
+		t.Fatalf("count default roles: %v", err)
+	}
+	if roleCount != 1 {
+		t.Errorf("default USER role assignments = %d, want 1", roleCount)
+	}
 	// The users table holds no provider columns anymore.
 	var columns int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('users') WHERE name IN ('provider', 'provider_user_id', 'avatar_url')`).Scan(&columns); err != nil {

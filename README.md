@@ -109,6 +109,8 @@ The underlying API:
 | `GET` | `/api/v1/avatars/preview` | Renders a catalog avatar selection as `image/svg+xml` |
 | `GET` | `/api/v1/avatars/{userID}` | Renders an account's stored avatar |
 
+Global RBAC completes the auth milestone: every privileged action is an explicit permission, grouped into roles (`USER`, `MODERATOR`, `ADMIN` are built-in and protected) and assigned globally to accounts. The `/admin/rbac` page (admin navigation only) provides role CRUD and user lookup/assignment; the API lives under `/api/v1/admin/*` behind `auth.RequirePermission` middleware, with anti-lockout rules (the `ADMIN` role can never be stripped from the last admin, nor lose its role-management permissions) and zero-PII audit logging. The first administrators can be bootstrapped via the `ADMIN_ALLOWLIST` configuration (`provider:subject` entries).
+
 To enable a provider, set its OIDC client credentials and the cookie secret:
 
 ```bash

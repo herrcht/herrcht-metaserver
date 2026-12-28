@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="{{.Lang}}" data-theme="{{.Theme}}">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="csrf-token" content="{{.CSRFToken}}">
+	<title>{{.Bundle.T "admin.title"}}</title>
+	<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+	{{template "header" .}}
+	<main>
+		<h1>{{.Bundle.T "admin.heading"}}</h1>
+
+		<section class="card">
+			<h2>{{.Bundle.T "admin.roles"}}</h2>
+			<p class="muted">{{.Bundle.T "admin.roles_hint"}}</p>
+			<ul id="roles-list" class="identities"></ul>
+			<p class="muted" id="role-status"></p>
+			<button class="button" type="button" id="role-create-button">{{.Bundle.T "admin.create_role"}}</button>
+			<form id="role-form" hidden>
+				<h3 id="role-form-title"></h3>
+				<div class="row">
+					<div class="field">
+						<label for="role-code">{{.Bundle.T "admin.role_code"}}</label>
+						<input type="text" id="role-code" maxlength="40" required>
+					</div>
+					<div class="field">
+						<label for="role-name">{{.Bundle.T "admin.role_name"}}</label>
+						<input type="text" id="role-name" maxlength="80" required>
+					</div>
+					<div class="field">
+						<label for="role-priority">{{.Bundle.T "admin.priority"}}</label>
+						<input type="number" id="role-priority" value="0">
+					</div>
+				</div>
+				<div class="field">
+					<label for="role-description">{{.Bundle.T "admin.role_description"}}</label>
+					<input type="text" id="role-description" maxlength="500">
+				</div>
+				<div class="field">
+					<span class="field-label">{{.Bundle.T "admin.permissions"}}</span>
+					<div id="role-permissions" class="role-checks"></div>
+				</div>
+				<div class="row">
+					<button class="button" type="submit">{{.Bundle.T "admin.save"}}</button>
+					<button class="button" type="button" id="role-cancel">{{.Bundle.T "admin.cancel"}}</button>
+				</div>
+			</form>
+		</section>
+
+		<section class="card">
+			<h2>{{.Bundle.T "admin.user_search"}}</h2>
+			<p class="muted">{{.Bundle.T "admin.user_search_hint"}}</p>
+			<div class="row">
+				<input type="text" id="user-search-input" placeholder="{{.Bundle.T "admin.search_placeholder"}}" maxlength="80">
+				<button class="button" type="button" id="user-search-button">{{.Bundle.T "admin.search"}}</button>
+			</div>
+			<ul id="user-search-results" class="identities"></ul>
+			<p class="muted" id="user-status"></p>
+		</section>
+
+		<p><a href="/">{{.Bundle.T "common.back_home"}}</a></p>
+	</main>
+	<script>window.MS_AUTHED = {{.AuthedJS}};</script>
+	<script>window.MS_RBAC = {{.RBACJSON}};</script>
+	<script src="/static/app.js"></script>
+	<script src="/static/admin.js"></script>
+</body>
+</html>

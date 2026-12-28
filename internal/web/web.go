@@ -27,7 +27,7 @@ import (
 //go:embed templates/*.html.tmpl
 var templateFS embed.FS
 
-//go:embed static/*
+//go:embed static/style.css static/app.js static/admin.js
 var staticFS embed.FS
 
 // Options configures the web UI.
@@ -51,14 +51,16 @@ type Options struct {
 
 // Server renders the web UI pages from embedded templates.
 type Server struct {
-	homeTemplate    *template.Template
-	loginTemplate   *template.Template
-	accountTemplate *template.Template
-	headerTemplate  *template.Template
-	catalogJSON     template.JS
-	styleCSS        []byte
-	appJS           []byte
-	opts            Options
+	homeTemplate      *template.Template
+	loginTemplate     *template.Template
+	accountTemplate   *template.Template
+	adminTemplate     *template.Template
+	forbiddenTemplate *template.Template
+	catalogJSON       template.JS
+	styleCSS          []byte
+	appJS             []byte
+	adminJS           []byte
+	opts              Options
 }
 
 // New parses the embedded templates and builds the web server. Template
@@ -77,16 +79,41 @@ func New(opts Options) *Server {
 	if err != nil {
 		panic("web: read embedded app.js: " + err.Error())
 	}
+	adminJS, err := fs.ReadFile(staticFS, "static/admin.js")
+	if err != nil {
+		panic("web: read embedded admin.js: " + err.Error())
+	}
 	return &Server{
-		homeTemplate:    parsePage("home.html.tmpl"),
-		loginTemplate:   parsePage("login.html.tmpl"),
-		accountTemplate: parsePage("account.html.tmpl"),
-		catalogJSON:     template.JS(catalog),
-		styleCSS:        styleCSS,
-		appJS:           appJS,
-		opts:            opts,
+		homeTemplate:      parsePage("home.html.tmpl"),
+		loginTemplate:     parsePage("login.html.tmpl"),
+		accountTemplate:   parsePage("account.html.tmpl"),
+		adminTemplate:     parsePage("admin.html.tmpl"),
+		forbiddenTemplate: template.Must(template.New("forbidden").Parse(forbiddenHTML)),
+		catalogJSON:       template.JS(catalog),
+		styleCSS:          styleCSS,
+		appJS:             appJS,
+		adminJS:           adminJS,
+		opts:              opts,
 	}
 }
+
+// forbiddenHTML is the minimal localized 403 page template.
+const forbiddenHTML = `<!DOCTYPE html>
+<html lang="{{.Lang}}" data-theme="{{.Theme}}">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>403</title>
+	<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+	<main class="card">
+		<h1>403</h1>
+		<p>{{.Bundle.T "admin.forbidden"}}</p>
+		<p><a href="/">{{.Bundle.T "common.back_home"}}</a></p>
+	</main>
+</body>
+</html>`
 
 // parsePage parses a page template together with the shared header
 // partial and returns the page template for execution. ParseFS returns
@@ -108,30 +135,35 @@ func (s *Server) Register(mux *http.ServeMux) {
 	// Static assets (shared stylesheet + behavior).
 	mux.HandleFunc("GET /static/style.css", s.handleStyleCSS)
 	mux.HandleFunc("GET /static/app.js", s.handleAppJS)
+	mux.HandleFunc("GET /static/admin.js", s.handleAdminJS)
 
 	// Pages. The login page optionally carries a session so an
 	// authenticated visitor sees their database preferences too.
 	var loginHandler http.Handler = http.HandlerFunc(s.handleLogin)
 	var homeHandler http.Handler = http.HandlerFunc(s.handleHome)
 	var accountHandler http.Handler = http.HandlerFunc(s.handleAccount)
+	var adminHandler http.Handler = http.HandlerFunc(s.handleAdminRBAC)
 	if s.opts.Auth != nil {
 		loginHandler = s.opts.Auth.OptionalUser(loginHandler)
 		homeHandler = s.opts.Auth.OptionalUser(homeHandler)
 		accountHandler = s.opts.Auth.OptionalUser(accountHandler)
+		adminHandler = s.opts.Auth.OptionalUser(adminHandler)
 	}
 	mux.Handle("GET /{$}", homeHandler)
 	mux.Handle("GET /login", loginHandler)
 	mux.Handle("GET /account", accountHandler)
+	mux.Handle("GET /admin/rbac", adminHandler)
 }
 
-// pageData is embedded in every page view model. T carries the resolved
-// translation bundle; Lang/Theme drive the <html> attributes.
+// pageData is embedded in every page view model. Bundle carries the
+// resolved translation bundle; Lang/Theme drive the <html> attributes.
 type pageData struct {
 	Bundle         *i18n.Bundle
 	Lang           string
 	Theme          string
 	Authed         bool
 	AuthedJS       template.JS
+	AdminAccess    bool
 	UserID         int64
 	CSRFToken      string
 	Languages      []i18n.Language
@@ -244,6 +276,100 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, s.accountTemplate, page)
 }
 
+// adminData is the view model for the /admin/rbac page.
+type adminData struct {
+	pageData
+	RBACJSON template.JS
+}
+
+// handleAdminRBAC renders the admin RBAC page. Unauthenticated visitors
+// are redirected to the login page; authenticated visitors without any
+// admin permission receive a localized 403.
+func (s *Server) handleAdminRBAC(w http.ResponseWriter, r *http.Request) {
+	profile := s.profileFor(r)
+	if profile == nil {
+		http.Redirect(w, r, "/login?return_to=%2Fadmin%2Frbac", http.StatusFound)
+		return
+	}
+	data, cookies := s.baseData(r, profile)
+	if !data.AdminAccess {
+		s.applyCookies(w, cookies)
+		w.WriteHeader(http.StatusForbidden)
+		s.render(w, r, s.forbiddenTemplate, adminData{pageData: data, RBACJSON: template.JS("{}")})
+		return
+	}
+
+	permissions, err := s.opts.Service.ListPermissions(r.Context())
+	if err != nil {
+		slog.Error("web_admin_permissions_failed", "error", err)
+		http.Redirect(w, r, "/?error=admin", http.StatusFound)
+		return
+	}
+	roles, err := s.opts.Service.ListRoles(r.Context())
+	if err != nil {
+		slog.Error("web_admin_roles_failed", "error", err)
+		http.Redirect(w, r, "/?error=admin", http.StatusFound)
+		return
+	}
+	rbacJSON, err := json.Marshal(map[string]any{
+		"permissions": permissions,
+		"roles":       roles,
+		"i18n": map[string]string{
+			"system":              data.Bundle.T("admin.system"),
+			"permissions":         data.Bundle.T("admin.permissions"),
+			"user_count":          data.Bundle.T("admin.user_count"),
+			"edit":                data.Bundle.T("admin.edit"),
+			"delete":              data.Bundle.T("admin.delete"),
+			"new_role":            data.Bundle.T("admin.new_role"),
+			"role_saved":          data.Bundle.T("admin.role_saved"),
+			"role_deleted":        data.Bundle.T("admin.role_deleted"),
+			"roles_updated":       data.Bundle.T("admin.roles_updated"),
+			"admin_error":         data.Bundle.T("admin.admin_error"),
+			"keep_last_admin":     data.Bundle.T("admin.keep_last_admin"),
+			"current_roles":       data.Bundle.T("admin.current_roles"),
+			"assign_roles":        data.Bundle.T("admin.assign_roles"),
+			"save_roles":          data.Bundle.T("admin.save_roles"),
+			"no_results":          data.Bundle.T("admin.no_results"),
+			"confirm_delete_role": data.Bundle.T("admin.confirm_delete_role"),
+		},
+	})
+	if err != nil {
+		// Marshaling the fixed RBAC payload cannot realistically fail.
+		panic("web: marshal RBAC payload: " + err.Error())
+	}
+
+	page := adminData{pageData: data, RBACJSON: template.JS(rbacJSON)}
+	s.applyCookies(w, cookies)
+	s.render(w, r, s.adminTemplate, page)
+}
+
+// hasAdminAccess reports whether the user holds any of the admin
+// permissions that unlock the /admin/rbac navigation entry.
+func (s *Server) hasAdminAccess(r *http.Request, userID int64) bool {
+	if s.opts.Service == nil {
+		return false
+	}
+	permissions, err := s.opts.Service.EffectivePermissions(r.Context(), userID)
+	if err != nil {
+		return false
+	}
+	for _, permission := range permissions {
+		switch permission {
+		case auth.PermRoleView, auth.PermUserView, auth.PermUserSearch:
+			return true
+		}
+	}
+	return false
+}
+
+// handleAdminJS serves the admin page behavior.
+func (s *Server) handleAdminJS(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(s.adminJS)
+}
+
 // profileFor loads the authenticated account profile for a request, or
 // nil when the request is anonymous or the profile cannot be loaded.
 func (s *Server) profileFor(r *http.Request) *auth.ProfileView {
@@ -290,6 +416,7 @@ func (s *Server) baseData(r *http.Request, profile *auth.ProfileView) (pageData,
 		data.Authed = true
 		data.AuthedJS = "true"
 		data.UserID = profile.UserID
+		data.AdminAccess = s.hasAdminAccess(r, profile.UserID)
 		if cookie, err := r.Cookie(auth.CSRFCookieName); err == nil {
 			data.CSRFToken = cookie.Value
 		}

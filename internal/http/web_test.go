@@ -527,3 +527,129 @@ func TestWebStaticAssets(t *testing.T) {
 		}
 	}
 }
+
+// --- Admin RBAC page ---
+
+func TestWebAdminPageRedirectsWhenUnauthenticated(t *testing.T) {
+	rig := newTestRig(t)
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/rbac", nil)
+	rec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusFound)
+	}
+	if got := rec.Result().Header.Get("Location"); got != "/login?return_to=%2Fadmin%2Frbac" {
+		t.Errorf("Location = %q, want /login?return_to=%%2Fadmin%%2Frbac", got)
+	}
+}
+
+func TestWebAdminPageForbiddenWithoutPermission(t *testing.T) {
+	rig := newTestRig(t)
+	cookies, _ := loggedIn(t, rig) // no roles
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/rbac", nil)
+	for _, cookie := range cookies {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusForbidden)
+	}
+	if !strings.Contains(rec.Body.String(), "do not have permission") {
+		t.Errorf("403 page is missing the forbidden message")
+	}
+}
+
+func TestWebAdminPageForAdmins(t *testing.T) {
+	rig, cookies, _ := adminRig(t)
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/rbac", nil)
+	for _, cookie := range cookies {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	body := rec.Body.String()
+	// The page shell, the embedded RBAC payload, and the scripts.
+	if !strings.Contains(body, "Administration") {
+		t.Errorf("admin page is missing the heading")
+	}
+	if !strings.Contains(body, "MS_RBAC") {
+		t.Errorf("admin page is missing the RBAC payload")
+	}
+	if !strings.Contains(body, `"ADMIN"`) || !strings.Contains(body, "ROLE_VIEW") {
+		t.Errorf("admin page payload is missing the seeded roles/permissions")
+	}
+	if !strings.Contains(body, `id="roles-list"`) || !strings.Contains(body, `id="user-search-input"`) {
+		t.Errorf("admin page is missing the roles/user sections")
+	}
+	if !strings.Contains(body, `/static/admin.js`) {
+		t.Errorf("admin page is missing the admin script")
+	}
+	// The shared header shows the Admin navigation entry.
+	if !strings.Contains(body, `href="/admin/rbac"`) {
+		t.Errorf("admin page header is missing the Admin nav link")
+	}
+
+	// The home page shows the Admin nav entry for admins...
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	for _, cookie := range cookies {
+		req.AddCookie(cookie)
+	}
+	rec = httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), `href="/admin/rbac"`) {
+		t.Errorf("home page is missing the Admin nav link for admins")
+	}
+}
+
+func TestWebAdminNavHiddenForNonAdmins(t *testing.T) {
+	rig := newTestRig(t)
+	cookies, _ := loggedIn(t, rig) // no roles
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	for _, cookie := range cookies {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+
+	if strings.Contains(rec.Body.String(), `href="/admin/rbac"`) {
+		t.Errorf("home page shows the Admin nav link to a user without admin permissions")
+	}
+}
+
+func TestWebAdminPageLocalized(t *testing.T) {
+	rig, cookies, csrf := adminRig(t)
+
+	// The database language preference wins for authenticated users:
+	// persist pt, then the admin page must render localized.
+	doJSON(t, rig, http.MethodPatch, "/api/v1/account", cookies, csrf,
+		map[string]any{"preferred_language": "pt"}, nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/rbac", nil)
+	for _, cookie := range cookies {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `<html lang="pt"`) {
+		t.Errorf("admin page is missing the pt lang attribute")
+	}
+	if !strings.Contains(body, "Administração") {
+		t.Errorf("admin page is not localized to pt")
+	}
+}

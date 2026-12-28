@@ -10,11 +10,13 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/herrcht/herrcht-metaserver/internal/auth"
 	"github.com/herrcht/herrcht-metaserver/internal/config"
+	"github.com/herrcht/herrcht-metaserver/internal/domain"
 	metaserverhttp "github.com/herrcht/herrcht-metaserver/internal/http"
 	"github.com/herrcht/herrcht-metaserver/internal/storage"
 )
@@ -60,6 +62,7 @@ func run(logger *slog.Logger) error {
 	// short-lived HS256 access JWT and an opaque rotating refresh token
 	// stored hashed in the database. Provider tokens are never persisted.
 	accounts := storage.NewAccountRepository(db)
+	rbac := storage.NewRBACRepository(db)
 	authSvc, err := auth.NewService(auth.Config{
 		GoogleClientID:      cfg.OIDCGoogleClientID,
 		GoogleClientSecret:  cfg.OIDCGoogleClientSecret,
@@ -69,10 +72,16 @@ func run(logger *slog.Logger) error {
 		CookieSecret:        cfg.AuthCookieSecret,
 		CookieSecure:        cfg.CookieSecure,
 		CookieSameSite:      cfg.CookieSameSite,
-	}, accounts, accounts, logger)
+	}, accounts, accounts, rbac, logger)
 	if err != nil {
 		return err
 	}
+
+	// Bootstrap the first administrators from ADMIN_ALLOWLIST (entries
+	// are "provider:subject" or a bare subject matched against any
+	// provider). Identities that are not registered yet are skipped; an
+	// existing admin can grant ADMIN later from the admin UI.
+	bootstrapAdminAllowlist(ctx, rbac, cfg.AdminAllowlist, logger)
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -110,6 +119,58 @@ func run(logger *slog.Logger) error {
 	}
 	logger.Info("server_stopped")
 	return nil
+}
+
+// bootstrapAdminAllowlist grants the ADMIN role to accounts already
+// registered for the configured ADMIN_ALLOWLIST entries. It is the
+// documented, secret-free way to provision the first administrator: the
+// allowlist lives in configuration, never in code. Subject values are
+// never logged.
+func bootstrapAdminAllowlist(ctx context.Context, rbac *storage.RBACRepository, allowlist []string, logger *slog.Logger) {
+	if len(allowlist) == 0 {
+		return
+	}
+	granted := 0
+	for _, entry := range allowlist {
+		provider, subject := parseAllowlistEntry(entry)
+		if provider != "" {
+			ok, err := rbac.EnsureUserRoleByProviderIdentity(ctx, provider, subject, "ADMIN")
+			if err != nil {
+				logger.Error("admin_allowlist_bootstrap_failed", "provider", provider, "error", err)
+				continue
+			}
+			if ok {
+				granted++
+			}
+			continue
+		}
+		// A bare subject is matched against every configured provider.
+		for _, p := range []string{domain.ProviderGoogle, domain.ProviderDiscord} {
+			ok, err := rbac.EnsureUserRoleByProviderIdentity(ctx, p, subject, "ADMIN")
+			if err != nil {
+				logger.Error("admin_allowlist_bootstrap_failed", "provider", p, "error", err)
+				continue
+			}
+			if ok {
+				granted++
+				break
+			}
+		}
+	}
+	logger.Info("admin_allowlist_bootstrap", "entries", len(allowlist), "granted", granted)
+}
+
+// parseAllowlistEntry splits an ADMIN_ALLOWLIST entry into a provider and
+// a subject. Entries without a recognized "provider:" prefix are treated
+// as bare subjects (empty provider).
+func parseAllowlistEntry(entry string) (provider, subject string) {
+	entry = strings.TrimSpace(entry)
+	if prefix, rest, ok := strings.Cut(entry, ":"); ok {
+		if prefix == domain.ProviderGoogle || prefix == domain.ProviderDiscord {
+			return prefix, strings.TrimSpace(rest)
+		}
+	}
+	return "", entry
 }
 
 // newLogger builds the structured JSON logger used across the service.

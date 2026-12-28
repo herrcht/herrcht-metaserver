@@ -100,6 +100,38 @@ func (m *Middleware) authenticate(w http.ResponseWriter, r *http.Request) (*Sess
 	return session, nil
 }
 
+// RequirePermission returns middleware that authorizes the request
+// against the authenticated user's effective global permissions. It must
+// run after RequireUser (or any middleware that injects the session):
+// unauthenticated requests receive an RFC 9457 401, and authenticated
+// requests lacking the permission receive an RFC 9457 403 Forbidden.
+// The permission set is read fresh from the database on every request,
+// so revocations take effect immediately.
+func (m *Middleware) RequirePermission(permissionCode string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			session, ok := UserFromContext(r.Context())
+			if !ok {
+				WriteProblem(w, http.StatusUnauthorized, "Unauthorized",
+					"Authentication is required.")
+				return
+			}
+			allowed, err := m.svc.HasPermission(r.Context(), session.UserID, permissionCode)
+			if err != nil {
+				WriteProblem(w, http.StatusInternalServerError, "Internal Server Error",
+					"The server encountered an unexpected condition.")
+				return
+			}
+			if !allowed {
+				WriteProblem(w, http.StatusForbidden, "Forbidden",
+					"You do not have permission to perform this action.")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // clearAuth writes the cookie-clearing Set-Cookie headers.
 func (m *Middleware) clearAuth(w http.ResponseWriter) {
 	for _, cookie := range m.svc.ClearCookies() {

@@ -38,6 +38,63 @@ type RefreshTokenStore interface {
 	RevokeRefreshToken(ctx context.Context, tokenHash string) error
 }
 
+// Permission codes of the service. The canonical catalog (with
+// descriptions) lives in the 005_rbac migration seed; these constants are
+// the compile-time handles used by routes and policy checks.
+const (
+	PermRoleView          = "ROLE_VIEW"
+	PermRoleCreate        = "ROLE_CREATE"
+	PermRoleUpdate        = "ROLE_UPDATE"
+	PermRoleDelete        = "ROLE_DELETE"
+	PermUserView          = "USER_VIEW"
+	PermUserSearch        = "USER_SEARCH"
+	PermUserAssignRole    = "USER_ASSIGN_ROLE"
+	PermServerCreate      = "SERVER_CREATE"
+	PermServerUpdateAny   = "SERVER_UPDATE_ANY"
+	PermServerDeleteAny   = "SERVER_DELETE_ANY"
+	PermServerSetOfficial = "SERVER_SET_OFFICIAL"
+	PermCommentDeleteAny  = "COMMENT_DELETE_ANY"
+)
+
+// RoleAdminCode is the built-in administrator role. adminEssential
+// Permissions are the permissions the ADMIN role must always retain: an
+// administrator must never be able to strip the ability to manage roles
+// or assign them (anti-lockout).
+const RoleAdminCode = "ADMIN"
+
+var adminEssentialPermissions = []string{PermRoleUpdate, PermUserAssignRole}
+
+// PermissionStore resolves and manages the global RBAC graph: the
+// permission catalog, roles, grants, and global user-role assignments.
+// Effective permissions are always computed fresh from the database so
+// revocations take effect immediately.
+type PermissionStore interface {
+	ListPermissions(ctx context.Context) ([]domain.Permission, error)
+	ListRolesDetailed(ctx context.Context) ([]domain.RoleDetail, error)
+	GetRole(ctx context.Context, id int64) (*domain.Role, error)
+	ListRolePermissions(ctx context.Context, roleID int64) ([]string, error)
+	CreateRole(ctx context.Context, code, name, description string, priority int, permissionCodes []string) (*domain.Role, error)
+	UpdateRole(ctx context.Context, id int64, name, description string, priority int, permissionCodes []string) (*domain.Role, error)
+	DeleteRole(ctx context.Context, id int64) error
+	CountRoleUsers(ctx context.Context, roleID int64) (int, error)
+	CountUsersWithRole(ctx context.Context, roleCode string) (int, error)
+	ListUserRoles(ctx context.Context, userID int64) ([]domain.UserRole, error)
+	SetUserRoles(ctx context.Context, userID int64, roleIDs []int64, assignedBy int64) error
+	EffectivePermissions(ctx context.Context, userID int64) ([]string, error)
+	HasPermission(ctx context.Context, userID int64, code string) (bool, error)
+	SearchUsers(ctx context.Context, query string, page, size int) ([]domain.User, int, error)
+}
+
+// RoleInput is the writable shape of a role for create/update requests.
+// The code is immutable on update.
+type RoleInput struct {
+	Code        string
+	Name        string
+	Description string
+	Priority    int
+	Permissions []string
+}
+
 // Transaction intents carried by the encrypted OAuth transaction cookie.
 const (
 	// IntentLogin signs in (or registers) an account from an external
@@ -65,6 +122,23 @@ var (
 	// ErrUserNotFound indicates the internal account no longer exists
 	// (deleted between token issuance and request handling).
 	ErrUserNotFound = errors.New("auth: user not found")
+	// ErrRoleNotFound indicates no role matches the given ID.
+	ErrRoleNotFound = errors.New("auth: role not found")
+	// ErrRoleCodeExists indicates a role code is already taken.
+	ErrRoleCodeExists = errors.New("auth: role code already exists")
+	// ErrSystemRole indicates a built-in role protected from deletion.
+	ErrSystemRole = errors.New("auth: system role is protected")
+	// ErrRoleInUse indicates a role is still assigned to users.
+	ErrRoleInUse = errors.New("auth: role is still assigned")
+	// ErrUnknownPermission indicates a permission code outside the fixed
+	// catalog.
+	ErrUnknownPermission = errors.New("auth: unknown permission")
+	// ErrLastAdmin indicates removing the ADMIN role from the last
+	// remaining admin user (anti-lockout).
+	ErrLastAdmin = errors.New("auth: cannot remove the last admin")
+	// ErrProtectedRoleChange indicates a modification that would strip
+	// essential privileges from the ADMIN role.
+	ErrProtectedRoleChange = errors.New("auth: protected role change")
 )
 
 // Config configures the authentication service.
@@ -99,17 +173,18 @@ type Config struct {
 }
 
 // Service orchestrates the internal-account authentication flows: OIDC
-// provider callbacks (login and link intents) plus the internal access
-// JWT and rotating refresh token session.
+// provider callbacks (login and link intents), the internal access JWT
+// and rotating refresh token session, and global RBAC.
 type Service struct {
-	providers map[string]provider
-	accounts  AccountStore
-	tokens    RefreshTokenStore
-	sealer    *Sealer
-	signer    *AccessTokenSigner
-	opts      cookieOptions
-	logger    *slog.Logger
-	now       func() time.Time
+	providers   map[string]provider
+	accounts    AccountStore
+	tokens      RefreshTokenStore
+	permissions PermissionStore
+	sealer      *Sealer
+	signer      *AccessTokenSigner
+	opts        cookieOptions
+	logger      *slog.Logger
+	now         func() time.Time
 
 	accessTTL  time.Duration
 	refreshTTL time.Duration
@@ -118,12 +193,15 @@ type Service struct {
 // NewService builds the authentication service. At least one provider must
 // be configured for the login flow to be useful, but construction succeeds
 // with none so the router can answer 501 instead of crashing.
-func NewService(cfg Config, accounts AccountStore, tokens RefreshTokenStore, logger *slog.Logger) (*Service, error) {
+func NewService(cfg Config, accounts AccountStore, tokens RefreshTokenStore, permissions PermissionStore, logger *slog.Logger) (*Service, error) {
 	if accounts == nil {
 		return nil, errors.New("auth: account store is required")
 	}
 	if tokens == nil {
 		return nil, errors.New("auth: refresh token store is required")
+	}
+	if permissions == nil {
+		return nil, errors.New("auth: permission store is required")
 	}
 	sealer, err := NewSealer(cfg.CookieSecret)
 	if err != nil {
@@ -153,16 +231,17 @@ func NewService(cfg Config, accounts AccountStore, tokens RefreshTokenStore, log
 		refreshTTL = DefaultRefreshTokenTTL
 	}
 	s := &Service{
-		providers:  make(map[string]provider, 2),
-		accounts:   accounts,
-		tokens:     tokens,
-		sealer:     sealer,
-		signer:     signer,
-		opts:       cookieOptions{secure: cfg.CookieSecure, sameSite: parseSameSite(cfg.CookieSameSite)},
-		logger:     logger,
-		now:        now,
-		accessTTL:  accessTTL,
-		refreshTTL: refreshTTL,
+		providers:   make(map[string]provider, 2),
+		accounts:    accounts,
+		tokens:      tokens,
+		permissions: permissions,
+		sealer:      sealer,
+		signer:      signer,
+		opts:        cookieOptions{secure: cfg.CookieSecure, sameSite: parseSameSite(cfg.CookieSameSite)},
+		logger:      logger,
+		now:         now,
+		accessTTL:   accessTTL,
+		refreshTTL:  refreshTTL,
 	}
 	if cfg.GoogleClientID != "" {
 		s.providers[ProviderGoogle] = newGoogleProvider(cfg.GoogleClientID, cfg.GoogleClientSecret,
@@ -177,8 +256,8 @@ func NewService(cfg Config, accounts AccountStore, tokens RefreshTokenStore, log
 
 // newServiceWithProviders builds a service around explicit provider
 // instances; it is used by tests to inject fakes.
-func newServiceWithProviders(providers map[string]provider, accounts AccountStore, tokens RefreshTokenStore, cookieSecret string, now func() time.Time, logger *slog.Logger) (*Service, error) {
-	s, err := NewService(Config{CookieSecret: cookieSecret, Now: now}, accounts, tokens, logger)
+func newServiceWithProviders(providers map[string]provider, accounts AccountStore, tokens RefreshTokenStore, permissions PermissionStore, cookieSecret string, now func() time.Time, logger *slog.Logger) (*Service, error) {
+	s, err := NewService(Config{CookieSecret: cookieSecret, Now: now}, accounts, tokens, permissions, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -840,6 +919,246 @@ func mapStoreError(err error) error {
 		return nil
 	case errors.Is(err, domain.ErrUserNotFound):
 		return ErrUserNotFound
+	default:
+		return fmt.Errorf("%w: %v", ErrInternal, err)
+	}
+}
+
+// --- RBAC service methods -------------------------------------------------
+//
+// Every role mutation is audit-logged through slog with zero-PII fields
+// only: the action, the actor's internal user ID, and the target role or
+// user ID. Effective permissions are always read fresh from the store, so
+// revocations take effect on the very next request.
+
+// audit emits a zero-PII RBAC audit event.
+func (s *Service) audit(action string, actorID int64, keysAndArgs ...any) {
+	args := make([]any, 0, len(keysAndArgs)+2)
+	args = append(args, "action", action, "actor_user_id", actorID)
+	args = append(args, keysAndArgs...)
+	s.logger.Info("rbac_audit", args...)
+}
+
+// ListPermissions returns the full permission catalog.
+func (s *Service) ListPermissions(ctx context.Context) ([]domain.Permission, error) {
+	permissions, err := s.permissions.ListPermissions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: list permissions: %v", ErrInternal, err)
+	}
+	return permissions, nil
+}
+
+// ListRoles returns every role with its permissions and user count.
+func (s *Service) ListRoles(ctx context.Context) ([]domain.RoleDetail, error) {
+	roles, err := s.permissions.ListRolesDetailed(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: list roles: %v", ErrInternal, err)
+	}
+	return roles, nil
+}
+
+// GetRoleDetail loads one role enriched with its permission codes and
+// assigned user count.
+func (s *Service) GetRoleDetail(ctx context.Context, id int64) (*domain.RoleDetail, error) {
+	role, err := s.permissions.GetRole(ctx, id)
+	if err != nil {
+		return nil, mapStoreRoleError(err)
+	}
+	permissions, err := s.permissions.ListRolePermissions(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("%w: list role permissions: %v", ErrInternal, err)
+	}
+	userCount, err := s.permissions.CountRoleUsers(ctx, role.ID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: count role users: %v", ErrInternal, err)
+	}
+	return &domain.RoleDetail{Role: *role, Permissions: permissions, UserCount: userCount}, nil
+}
+
+// CreateRole validates and creates a role, then audit-logs the change.
+func (s *Service) CreateRole(ctx context.Context, input RoleInput, actorID int64) (*domain.Role, error) {
+	code, err := domain.ValidateRoleCode(input.Code)
+	if err != nil {
+		return nil, err
+	}
+	name, err := domain.ValidateRoleName(input.Name)
+	if err != nil {
+		return nil, err
+	}
+	description, err := domain.ValidateRoleDescription(input.Description)
+	if err != nil {
+		return nil, err
+	}
+	role, err := s.permissions.CreateRole(ctx, code, name, description, input.Priority, input.Permissions)
+	if err != nil {
+		return nil, mapStoreRoleError(err)
+	}
+	s.audit("role_created", actorID, "role_id", role.ID, "role_code", role.Code)
+	return role, nil
+}
+
+// UpdateRole validates and applies a role update. The ADMIN role is
+// protected: it must always retain the essential role-management and
+// role-assignment permissions (anti-lockout).
+func (s *Service) UpdateRole(ctx context.Context, id int64, input RoleInput, actorID int64) (*domain.Role, error) {
+	name, err := domain.ValidateRoleName(input.Name)
+	if err != nil {
+		return nil, err
+	}
+	description, err := domain.ValidateRoleDescription(input.Description)
+	if err != nil {
+		return nil, err
+	}
+	// Anti-lockout: the ADMIN role may never lose ROLE_UPDATE or
+	// USER_ASSIGN_ROLE, otherwise the last admin could permanently lock
+	// everyone out of role management.
+	existing, err := s.permissions.GetRole(ctx, id)
+	if err != nil {
+		return nil, mapStoreRoleError(err)
+	}
+	if existing.Code == RoleAdminCode {
+		granted := make(map[string]bool, len(input.Permissions))
+		for _, code := range input.Permissions {
+			granted[code] = true
+		}
+		for _, essential := range adminEssentialPermissions {
+			if !granted[essential] {
+				return nil, ErrProtectedRoleChange
+			}
+		}
+	}
+	role, err := s.permissions.UpdateRole(ctx, id, name, description, input.Priority, input.Permissions)
+	if err != nil {
+		return nil, mapStoreRoleError(err)
+	}
+	s.audit("role_updated", actorID, "role_id", role.ID, "role_code", role.Code)
+	return role, nil
+}
+
+// DeleteRole removes a non-system, unassigned role and audit-logs it.
+func (s *Service) DeleteRole(ctx context.Context, id int64, actorID int64) error {
+	role, err := s.permissions.GetRole(ctx, id)
+	if err != nil {
+		return mapStoreRoleError(err)
+	}
+	if err := s.permissions.DeleteRole(ctx, id); err != nil {
+		return mapStoreRoleError(err)
+	}
+	s.audit("role_deleted", actorID, "role_id", id, "role_code", role.Code)
+	return nil
+}
+
+// SearchUsers performs a paginated, case-insensitive user search. The
+// page and size are clamped to safe bounds.
+func (s *Service) SearchUsers(ctx context.Context, query string, page, size int) ([]domain.User, int, error) {
+	if page < 0 {
+		page = 0
+	}
+	if size <= 0 {
+		size = 20
+	}
+	if size > 100 {
+		size = 100
+	}
+	users, total, err := s.permissions.SearchUsers(ctx, query, page, size)
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: search users: %v", ErrInternal, err)
+	}
+	return users, total, nil
+}
+
+// UserRoles returns the global role assignments of a user.
+func (s *Service) UserRoles(ctx context.Context, userID int64) ([]domain.UserRole, error) {
+	roles, err := s.permissions.ListUserRoles(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: list user roles: %v", ErrInternal, err)
+	}
+	return roles, nil
+}
+
+// EffectivePermissions returns the user's effective global permissions.
+func (s *Service) EffectivePermissions(ctx context.Context, userID int64) ([]string, error) {
+	permissions, err := s.permissions.EffectivePermissions(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: effective permissions: %v", ErrInternal, err)
+	}
+	return permissions, nil
+}
+
+// HasPermission reports whether the user's effective permissions include
+// the given code. It is the single check behind RequirePermission.
+func (s *Service) HasPermission(ctx context.Context, userID int64, code string) (bool, error) {
+	allowed, err := s.permissions.HasPermission(ctx, userID, code)
+	if err != nil {
+		return false, fmt.Errorf("%w: has permission: %v", ErrInternal, err)
+	}
+	return allowed, nil
+}
+
+// SetUserRoles replaces the global role assignments of a user. It refuses
+// to strip the ADMIN role from the last remaining admin user
+// (ErrLastAdmin) so the service can never be locked out of role
+// management.
+func (s *Service) SetUserRoles(ctx context.Context, userID int64, roleIDs []int64, actorID int64) error {
+	if _, err := s.accounts.GetUserByID(ctx, userID); err != nil {
+		return mapStoreError(err)
+	}
+	// Resolve the role codes of the requested set (also validates that
+	// every role exists).
+	willHaveAdmin := false
+	for _, roleID := range roleIDs {
+		role, err := s.permissions.GetRole(ctx, roleID)
+		if err != nil {
+			return mapStoreRoleError(err)
+		}
+		if role.Code == RoleAdminCode {
+			willHaveAdmin = true
+		}
+	}
+	current, err := s.permissions.ListUserRoles(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("%w: list user roles: %v", ErrInternal, err)
+	}
+	hasAdmin := false
+	for _, assignment := range current {
+		if assignment.RoleCode == RoleAdminCode {
+			hasAdmin = true
+			break
+		}
+	}
+	if hasAdmin && !willHaveAdmin {
+		admins, err := s.permissions.CountUsersWithRole(ctx, RoleAdminCode)
+		if err != nil {
+			return fmt.Errorf("%w: count admins: %v", ErrInternal, err)
+		}
+		if admins <= 1 {
+			return ErrLastAdmin
+		}
+	}
+	if err := s.permissions.SetUserRoles(ctx, userID, roleIDs, actorID); err != nil {
+		return mapStoreRoleError(err)
+	}
+	s.audit("user_roles_updated", actorID, "target_user_id", userID, "role_count", len(roleIDs))
+	return nil
+}
+
+// mapStoreRoleError translates RBAC storage sentinels onto auth errors.
+func mapStoreRoleError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, domain.ErrRoleNotFound):
+		return ErrRoleNotFound
+	case errors.Is(err, domain.ErrRoleCodeExists):
+		return ErrRoleCodeExists
+	case errors.Is(err, domain.ErrSystemRole):
+		return ErrSystemRole
+	case errors.Is(err, domain.ErrRoleInUse):
+		return ErrRoleInUse
+	case errors.Is(err, domain.ErrUnknownPermission):
+		return ErrUnknownPermission
+	case errors.Is(err, domain.ErrLastAdmin):
+		return ErrLastAdmin
 	default:
 		return fmt.Errorf("%w: %v", ErrInternal, err)
 	}

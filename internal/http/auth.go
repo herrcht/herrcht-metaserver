@@ -146,8 +146,9 @@ func authLogoutHandler(svc *auth.Service) http.HandlerFunc {
 
 // authMeHandler returns the profile of the authenticated user, as injected
 // by the auth middleware: the internal ID, the editable display name, the
-// combinatorial avatar configuration, the deterministic avatar URL, and
-// the linked providers.
+// combinatorial avatar configuration, the deterministic avatar URL, the
+// linked providers, the global roles, and the effective permissions (so
+// the UI knows which admin controls to render).
 func authMeHandler(svc *auth.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		session, ok := auth.UserFromContext(r.Context())
@@ -161,7 +162,27 @@ func authMeHandler(svc *auth.Service) http.HandlerFunc {
 			writeProfileError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, profileResponse(profile))
+		roles, err := svc.UserRoles(r.Context(), session.UserID)
+		if err != nil {
+			writeProfileError(w, err)
+			return
+		}
+		permissions, err := svc.EffectivePermissions(r.Context(), session.UserID)
+		if err != nil {
+			writeProfileError(w, err)
+			return
+		}
+		roleList := make([]map[string]any, 0, len(roles))
+		for _, role := range roles {
+			roleList = append(roleList, map[string]any{
+				"code": role.RoleCode,
+				"name": role.RoleName,
+			})
+		}
+		body := profileResponse(profile)
+		body["roles"] = roleList
+		body["permissions"] = permissions
+		writeJSON(w, http.StatusOK, body)
 	}
 }
 

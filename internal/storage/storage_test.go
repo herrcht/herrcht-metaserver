@@ -336,8 +336,8 @@ func TestMigrateIsIdempotent(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
-	if count != 4 {
-		t.Errorf("schema_migrations rows after repeated Migrate() = %d, want 4 (one per migration)", count)
+	if count != 5 {
+		t.Errorf("schema_migrations rows after repeated Migrate() = %d, want 5 (one per migration)", count)
 	}
 }
 

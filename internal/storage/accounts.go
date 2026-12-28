@@ -145,6 +145,17 @@ func (r *AccountRepository) CreateUserWithIdentity(ctx context.Context, provider
 		}
 		return nil, false, fmt.Errorf("storage: insert identity: %w", err)
 	}
+	// Assign the default USER role inside the same transaction so a new
+	// account is never born without its baseline role.
+	var userRoleID int64
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM roles WHERE code = 'USER'`).Scan(&userRoleID); err != nil {
+		return nil, false, fmt.Errorf("storage: default USER role is missing (migration 005 not applied?): %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO user_roles (user_id, role_id, assigned_at) VALUES (?, ?, ?)`,
+		userID, userRoleID, now); err != nil {
+		return nil, false, fmt.Errorf("storage: assign default role: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, false, fmt.Errorf("storage: commit create user: %w", err)
 	}

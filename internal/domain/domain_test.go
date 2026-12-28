@@ -222,3 +222,54 @@ func TestValidateDisplayName(t *testing.T) {
 		t.Errorf("ValidateDisplayName(%d chars) = %v; want nil", MaxDisplayNameLength, err)
 	}
 }
+
+func TestValidateRoleCode(t *testing.T) {
+	for _, in := range []string{"USER", "MODERATOR", "SERVER_MOD", "A", "ROLE2"} {
+		got, err := ValidateRoleCode(in)
+		if err != nil || got != in {
+			t.Errorf("ValidateRoleCode(%q) = (%q, %v); want it unchanged", in, got, err)
+		}
+	}
+	// Lowercase codes are normalized to uppercase.
+	if got, err := ValidateRoleCode(" support_lead "); err != nil || got != "SUPPORT_LEAD" {
+		t.Errorf("ValidateRoleCode(padded lowercase) = (%q, %v); want SUPPORT_LEAD", got, err)
+	}
+	for _, in := range []string{"", "1nvalid", "bad-code", "bad code", "USER!", strings.Repeat("X", 41), "_LEADING"} {
+		if got, err := ValidateRoleCode(in); err == nil {
+			t.Errorf("ValidateRoleCode(%q) = (%q, nil); want rejection", in, got)
+		}
+	}
+}
+
+func TestValidateRoleNameAndDescription(t *testing.T) {
+	if got, err := ValidateRoleName("  Server Moderators  "); err != nil || got != "Server Moderators" {
+		t.Errorf("ValidateRoleName(padded) = (%q, %v); want trimmed", got, err)
+	}
+	for _, in := range []string{"", "   ", strings.Repeat("x", MaxRoleNameLength+1), "Bad\nName", "Bad\tName"} {
+		if _, err := ValidateRoleName(in); err == nil {
+			t.Errorf("ValidateRoleName(%q) = nil; want rejection", in)
+		}
+	}
+	if got, err := ValidateRoleDescription(""); err != nil || got != "" {
+		t.Errorf("ValidateRoleDescription(empty) = (%q, %v); want empty, nil", got, err)
+	}
+	if _, err := ValidateRoleDescription(strings.Repeat("x", MaxRoleDescriptionLength+1)); err == nil {
+		t.Errorf("ValidateRoleDescription(overlong) = nil; want rejection")
+	}
+	if _, err := ValidateRoleDescription("Bad\rName"); err == nil {
+		t.Errorf("ValidateRoleDescription(control chars) = nil; want rejection")
+	}
+}
+
+func TestValidateThemePreference(t *testing.T) {
+	for _, theme := range []string{ThemeLight, ThemeDark, ThemeSystem} {
+		if err := ValidateThemePreference(theme); err != nil {
+			t.Errorf("ValidateThemePreference(%q) = %v; want nil", theme, err)
+		}
+	}
+	for _, theme := range []string{"", "neon", "LIGHT", "dark-mode"} {
+		if err := ValidateThemePreference(theme); err == nil {
+			t.Errorf("ValidateThemePreference(%q) = nil; want rejection", theme)
+		}
+	}
+}
