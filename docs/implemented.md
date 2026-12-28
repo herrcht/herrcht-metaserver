@@ -10,7 +10,17 @@ Last updated: 2026-12-27
 - Agent documentation initialized: `AGENTS.md`, `docs/architecture.md`, `docs/implemented.md`, and `.opencode/skills/git-workflow/SKILL.md`.
 
 ## Go Service (Rewrite in Progress)
-- [ ] Subissue 1: Go project scaffold, config, DB schema & migrations, `/healthz`, `/readyz`
+- [x] Subissue 1: Go project scaffold, config, DB schema & migrations, `/healthz`, `/readyz`
+  - Go module `github.com/herrcht/herrcht-metaserver` (Go 1.23+) with layout `cmd/metaserver/` and `internal/{config,domain,storage,http}`.
+  - `cmd/metaserver`: entrypoint with graceful shutdown on `SIGINT`/`SIGTERM` and HTTP server timeouts (read header/read/write/idle).
+  - `internal/config`: environment loader with validation and local defaults (`HTTP_ADDR`, `PUBLIC_BASE_URL`, `DB_DRIVER`, `DB_DSN`, `CORS_ALLOWED_ORIGINS`, `APP_ENV`); production enforces HTTPS `PUBLIC_BASE_URL` and an explicit, non-wildcard CORS allowlist.
+  - `internal/domain`: `User`, `Session`, `Server`, `Vote`, `Comment` structs plus Schema v2 validation helpers (canonical tags, multilingual descriptions, language codes, vote values, name, base URL with HTTPS/private-IP rules).
+  - `internal/storage`: `database/sql` opener for SQLite (pure-Go `modernc.org/sqlite`) and PostgreSQL (`pgx`), plus embedded idempotent SQL migration runner (`schema_migrations` bookkeeping table, transactional application).
+  - `internal/storage/migrations/001_init` (dialect-specific SQLite/PostgreSQL): `users` (unique `(provider, subject_id)`), `sessions`, `servers`, `server_votes` (PK `(server_id, user_id)`, `CHECK value IN (-1, 1)`), `server_comments`, with supporting indexes. Migrations run automatically on startup.
+  - `internal/http`: stdlib `ServeMux` router with middleware chain (request ID, structured zero-PII JSON logging via `log/slog`, panic recovery, security headers, strict CORS allowlist).
+  - Endpoints: `GET /healthz` → `200 {"status":"ok"}`; `GET /readyz` → database ping, `200 {"status":"ready"}` or `503`; unknown routes return RFC 9457 `application/problem+json`.
+  - Tests for `internal/config`, `internal/domain`, `internal/storage` (migration idempotency, readiness, constraints), and HTTP handlers (`/healthz`, `/readyz`, CORS, recovery).
+  - Tooling: `.gitignore` for Go artifacts/local DBs, `.env.example` with documented variables.
 - [ ] Subissue 2: Google & Discord OIDC authentication and session management
 - [ ] Subissue 3: Schema v2 directory endpoints and community server CRUD
 - [ ] Subissue 4: `UP` / `DOWN` voting API
