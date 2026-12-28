@@ -18,28 +18,17 @@ const (
 )
 
 // User is an OIDC-authenticated account scoped strictly to the catalog.
-// It holds no authority over any game server account.
+// It holds no authority over any game server account. Authentication is
+// stateless: no sessions or provider tokens are persisted, and the profile
+// is limited to the minimal fields needed to label catalog content.
 type User struct {
-	ID          string
-	Provider    string
-	SubjectID   string
-	DisplayName string
-	AvatarURL   string
-	IsAdmin     bool
-	CreatedAt   time.Time
-}
-
-// Session represents an authenticated browser session.
-type Session struct {
-	ID        string
-	UserID    string
-	ExpiresAt time.Time
-	CreatedAt time.Time
-}
-
-// Expired reports whether the session has passed its expiry time.
-func (s Session) Expired(now time.Time) bool {
-	return !now.Before(s.ExpiresAt)
+	ID             int64
+	Provider       string
+	ProviderUserID string
+	DisplayName    string
+	AvatarURL      string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 // Server is a catalog entry discovered and listed by the metaserver.
@@ -102,6 +91,40 @@ func ValidateProvider(provider string) error {
 		return fmt.Errorf("domain: unsupported provider %q (want %q or %q)",
 			provider, ProviderGoogle, ProviderDiscord)
 	}
+}
+
+// ValidateReturnTo sanitizes the `return_to` query parameter used after
+// authentication. Only relative internal paths are accepted to prevent open
+// redirects; an empty value defaults to "/". Absolute URLs, protocol-relative
+// URLs ("//host"), backslash tricks, dot segments, and control characters are
+// rejected.
+func ValidateReturnTo(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "/", nil
+	}
+	if !strings.HasPrefix(raw, "/") {
+		return "", fmt.Errorf("domain: return_to must be a relative path starting with \"/\"")
+	}
+	// "//host" is protocol-relative and "\host" is normalized to "//host" by
+	// browsers; both escape the origin.
+	if strings.HasPrefix(raw, "//") || strings.HasPrefix(raw, "/\\") {
+		return "", fmt.Errorf("domain: return_to must not be protocol-relative")
+	}
+	if strings.ContainsRune(raw, '\\') {
+		return "", fmt.Errorf("domain: return_to must not contain backslashes")
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("domain: return_to must not contain control characters")
+		}
+	}
+	for _, seg := range strings.Split(raw, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("domain: return_to must not contain \"..\" segments")
+		}
+	}
+	return raw, nil
 }
 
 // ValidateVoteValue ensures a vote is one of the two allowed values.

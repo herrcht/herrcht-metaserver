@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadDefaults(t *testing.T) {
@@ -11,6 +12,11 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("DB_DRIVER", "")
 	t.Setenv("DB_DSN", "")
 	t.Setenv("CORS_ALLOWED_ORIGINS", "")
+	t.Setenv("SESSION_SECRET", "")
+	t.Setenv("AUTH_COOKIE_SECRET", "")
+	t.Setenv("COOKIE_SECURE", "")
+	t.Setenv("COOKIE_SAMESITE", "")
+	t.Setenv("AUTH_REFRESH_INTERVAL", "")
 	t.Setenv("APP_ENV", "")
 
 	cfg, err := Load()
@@ -35,6 +41,134 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.AppEnv != EnvDevelopment {
 		t.Errorf("AppEnv = %q, want %q", cfg.AppEnv, EnvDevelopment)
 	}
+	// Development generates an ephemeral cookie secret when unset.
+	if cfg.AuthCookieSecret == "" {
+		t.Errorf("AuthCookieSecret is empty, want an ephemeral development secret")
+	}
+	if cfg.CookieSecure {
+		t.Errorf("CookieSecure = true, want false in development")
+	}
+	if cfg.CookieSameSite != "Lax" {
+		t.Errorf("CookieSameSite = %q, want Lax", cfg.CookieSameSite)
+	}
+	if cfg.AuthRefreshInterval != 30*time.Minute {
+		t.Errorf("AuthRefreshInterval = %v, want 30m", cfg.AuthRefreshInterval)
+	}
+}
+
+func TestLoadCookieSecret(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+
+	t.Run("SESSION_SECRET wins", func(t *testing.T) {
+		t.Setenv("SESSION_SECRET", "primary-secret")
+		t.Setenv("AUTH_COOKIE_SECRET", "fallback-secret")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() returned error: %v", err)
+		}
+		if cfg.AuthCookieSecret != "primary-secret" {
+			t.Errorf("AuthCookieSecret = %q, want the SESSION_SECRET value", cfg.AuthCookieSecret)
+		}
+	})
+
+	t.Run("AUTH_COOKIE_SECRET fallback", func(t *testing.T) {
+		t.Setenv("SESSION_SECRET", "")
+		t.Setenv("AUTH_COOKIE_SECRET", "fallback-secret")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() returned error: %v", err)
+		}
+		if cfg.AuthCookieSecret != "fallback-secret" {
+			t.Errorf("AuthCookieSecret = %q, want the AUTH_COOKIE_SECRET value", cfg.AuthCookieSecret)
+		}
+	})
+}
+
+func TestLoadProductionRequiresCookieSecret(t *testing.T) {
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("SESSION_SECRET", "")
+	t.Setenv("AUTH_COOKIE_SECRET", "")
+	t.Setenv("CORS_ALLOWED_ORIGINS", "https://herrcht.fgd-sys.site")
+	t.Setenv("PUBLIC_BASE_URL", "https://meta.example.com")
+
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "SESSION_SECRET") {
+		t.Errorf("Load(production, no secret) = %v, want a SESSION_SECRET error", err)
+	}
+}
+
+func TestLoadCookieSecureOverride(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("SESSION_SECRET", "test-secret")
+
+	t.Setenv("COOKIE_SECURE", "true")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() returned error: %v", err)
+	}
+	if !cfg.CookieSecure {
+		t.Errorf("CookieSecure = false, want true from COOKIE_SECURE=true")
+	}
+
+	t.Setenv("COOKIE_SECURE", "not-a-bool")
+	if _, err := Load(); err == nil {
+		t.Errorf("Load(COOKIE_SECURE=not-a-bool) = nil, want parse error")
+	}
+}
+
+func TestLoadRefreshInterval(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("SESSION_SECRET", "test-secret")
+
+	t.Setenv("AUTH_REFRESH_INTERVAL", "45m")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() returned error: %v", err)
+	}
+	if cfg.AuthRefreshInterval != 45*time.Minute {
+		t.Errorf("AuthRefreshInterval = %v, want 45m", cfg.AuthRefreshInterval)
+	}
+
+	t.Setenv("AUTH_REFRESH_INTERVAL", "0s")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load(0s) returned error: %v", err)
+	}
+	if cfg.AuthRefreshInterval != 0 {
+		t.Errorf("AuthRefreshInterval = %v, want 0 (disabled)", cfg.AuthRefreshInterval)
+	}
+
+	t.Setenv("AUTH_REFRESH_INTERVAL", "garbage")
+	if _, err := Load(); err == nil {
+		t.Errorf("Load(AUTH_REFRESH_INTERVAL=garbage) = nil, want parse error")
+	}
+}
+
+func TestValidateCookieSameSite(t *testing.T) {
+	cfg := validDevConfig()
+	cfg.CookieSameSite = "Bogus"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "COOKIE_SAMESITE") {
+		t.Errorf("Validate(CookieSameSite=Bogus) = %v, want error", err)
+	}
+
+	cfg = validDevConfig()
+	cfg.CookieSameSite = "None"
+	cfg.CookieSecure = false
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "COOKIE_SECURE") {
+		t.Errorf("Validate(SameSite=None, insecure) = %v, want error", err)
+	}
+
+	cfg = validDevConfig()
+	cfg.CookieSameSite = "None"
+	cfg.CookieSecure = true
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("Validate(SameSite=None, secure) = %v, want nil", err)
+	}
+
+	cfg = validDevConfig()
+	cfg.AuthRefreshInterval = -time.Second
+	if err := cfg.Validate(); err == nil {
+		t.Errorf("Validate(negative refresh interval) = nil, want error")
+	}
 }
 
 func TestLoadOverrides(t *testing.T) {
@@ -43,6 +177,7 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("DB_DRIVER", "postgres")
 	t.Setenv("DB_DSN", "postgres://user:pass@localhost:5432/metaserver")
 	t.Setenv("CORS_ALLOWED_ORIGINS", "https://app.example.com, https://admin.example.com")
+	t.Setenv("SESSION_SECRET", "override-cookie-secret")
 	t.Setenv("APP_ENV", "production")
 
 	cfg, err := Load()
@@ -246,6 +381,8 @@ func validDevConfig() Config {
 		DBDriver:           "sqlite",
 		DBDSN:              "data/metaserver.db",
 		CORSAllowedOrigins: []string{"http://localhost:5173"},
+		AuthCookieSecret:   "dev-cookie-secret",
+		CookieSameSite:     "Lax",
 		AppEnv:             EnvDevelopment,
 	}
 }
@@ -257,6 +394,9 @@ func validProdConfig() Config {
 		DBDriver:           "postgres",
 		DBDSN:              "postgres://user:pass@db:5432/metaserver",
 		CORSAllowedOrigins: []string{"https://herrcht.fgd-sys.site"},
+		AuthCookieSecret:   "prod-cookie-secret-value",
+		CookieSecure:       true,
+		CookieSameSite:     "Lax",
 		AppEnv:             EnvProduction,
 	}
 }

@@ -3,7 +3,6 @@ package domain
 import (
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestValidateProvider(t *testing.T) {
@@ -148,14 +147,38 @@ func TestValidateBaseURL(t *testing.T) {
 	}
 }
 
-func TestSessionExpired(t *testing.T) {
-	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
-	session := Session{ExpiresAt: now.Add(time.Hour)}
-	if session.Expired(now) {
-		t.Errorf("Expired() = true for future session, want false")
+func TestValidateReturnTo(t *testing.T) {
+	// Empty defaults to the site root.
+	for _, in := range []string{"", "   "} {
+		got, err := ValidateReturnTo(in)
+		if err != nil || got != "/" {
+			t.Errorf("ValidateReturnTo(%q) = %q, %v; want \"/\", nil", in, got, err)
+		}
 	}
-	session.ExpiresAt = now.Add(-time.Second)
-	if !session.Expired(now) {
-		t.Errorf("Expired() = false for past session, want true")
+	// Relative internal paths are accepted verbatim.
+	for _, in := range []string{"/", "/servers", "/servers?page=2", "/servers/42#comments", "/a/b/c"} {
+		got, err := ValidateReturnTo(in)
+		if err != nil || got != in {
+			t.Errorf("ValidateReturnTo(%q) = %q, %v; want it unchanged", in, got, err)
+		}
+	}
+	// Open-redirect and trick attempts are rejected.
+	for _, in := range []string{
+		"https://evil.example.com",
+		"http://evil.example.com",
+		"//evil.example.com",
+		"/\\evil.example.com",
+		"\\/evil.example.com",
+		"javascript:alert(1)",
+		"servers",
+		"/../escape",
+		"/a/../../escape",
+		"/path\nwith-control",
+		"/path\twith-tab",
+		"/back\\slash",
+	} {
+		if got, err := ValidateReturnTo(in); err == nil {
+			t.Errorf("ValidateReturnTo(%q) = %q, nil; want rejection", in, got)
+		}
 	}
 }

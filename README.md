@@ -24,7 +24,7 @@ GitHub Pages publishing for this repository has been deprecated in favor of the 
 
 The Go rewrite replaces the manual Git/Pull Request workflow with a self-contained HTTP service while preserving discovery compatibility with `herrcht-client` and `herrcht-launcher-web`:
 
-- **Built-in OIDC Authentication:** Sign in with **Google** or **Discord** (scoped strictly to the metaserver catalog — completely decoupled from game server accounts).
+- **Built-in OIDC Authentication (implemented):** Sign in with **Google** or **Discord** (scoped strictly to the metaserver catalog — completely decoupled from game server accounts). Authentication is **stateless**: provider tokens never touch the database and live exclusively in encrypted (AES-256-GCM), signed HTTP-only cookies. See [Authentication](#authentication--web-ui-development).
 - **Community Server Management:** Authenticated server operators will be able to submit, update, and remove their own server listings via a dedicated web page at `https://herrcht.fgd-sys.site/`.
 - **Community Voting & Comments:** `UP` / `DOWN` voting and server comments surfaced directly inside the web launcher.
 - **Schema v2 Compatibility:** Continued exposure of `/servers.json` with multilingual descriptions (`descriptions` map) and canonical tags.
@@ -81,6 +81,40 @@ curl http://localhost:8080/readyz    # readiness -> 200 {"status":"ready"} (data
 ```
 
 `/readyz` returns `503 Service Unavailable` when the database is unreachable.
+
+### Authentication & Web UI (development)
+
+The service ships a minimal server-rendered UI (stdlib `html/template` + `embed.FS`, no build step) to exercise the authentication flow in the browser:
+
+- `GET /` — status page: sign-in link when unauthenticated; the minimal profile (`display_name`, `provider`, avatar) and a CSRF-protected logout button when authenticated.
+- `GET /login` — provider buttons with `return_to` propagation; unconfigured providers are shown as disabled.
+
+The underlying API:
+
+| Method | Path | Description |
+| ------ | ---- | ----------- |
+| `GET` | `/api/v1/auth/{provider}/login` | Starts the flow (`google` \| `discord`); optional `return_to` must be a relative internal path |
+| `GET` | `/api/v1/auth/{provider}/callback` | Completes the flow (PKCE + state + nonce validated), upserts the minimal profile, issues session cookies |
+| `POST` | `/api/v1/auth/logout` | CSRF-protected; best-effort provider revocation; clears all auth cookies |
+| `GET` | `/api/v1/auth/me` | Minimal profile (`id`, `provider`, `display_name`, `avatar_url`); `401` when unauthenticated |
+
+To enable a provider, set its OIDC client credentials and the cookie secret:
+
+```bash
+SESSION_SECRET=$(openssl rand -hex 32) \
+OIDC_GOOGLE_CLIENT_ID=... OIDC_GOOGLE_CLIENT_SECRET=... \
+OIDC_DISCORD_CLIENT_ID=... OIDC_DISCORD_CLIENT_SECRET=... \
+go run ./cmd/metaserver
+```
+
+Security model highlights:
+
+- **Stateless sessions** — no `sessions` table; provider tokens (`id_token`/`access_token`/`refresh_token`) are stored only in encrypted HTTP-only cookies (AES-256-GCM, key derived from `SESSION_SECRET`) and never in the database or logs.
+- **Verified accounts only** — Google `email_verified` and Discord `verified` must be true; unverified accounts are rejected before any user is created.
+- **Transparent refresh & revocation** — expired or stale grants are refreshed automatically; a revoked grant fails cleanly, clears the cookies, and answers `401` (or redirects to `/login` for browser navigations).
+- **CSRF protection** — state-changing endpoints validate `Origin`/`Referer` allowlists or a double-submit `X-CSRF-Token` header.
+
+Cookie flags (`COOKIE_SECURE`, `COOKIE_SAMESITE`) and the proactive refresh window (`AUTH_REFRESH_INTERVAL`) are configurable; see [`.env.example`](.env.example).
 
 ## License
 

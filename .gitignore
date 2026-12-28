@@ -5,6 +5,7 @@ __pycache__/
 
 # Go build artifacts
 bin/
+/metaserver
 
 # Local databases
 *.db
