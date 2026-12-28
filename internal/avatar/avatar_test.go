@@ -53,6 +53,16 @@ func TestCatalogShape(t *testing.T) {
 			if part.ID == "" || part.Label == "" {
 				t.Errorf("category %q has a part without ID or label: %+v", category.Key, part)
 			}
+			switch category.Key {
+			case CategoryBackground, CategoryAccent, CategorySkin:
+				if !strings.HasPrefix(part.Color, "#") {
+					t.Errorf("category %q part %q is missing its swatch color: %+v", category.Key, part.ID, part)
+				}
+			default:
+				if part.Color != "" {
+					t.Errorf("category %q part %q unexpectedly has a color: %q", category.Key, part.ID, part.Color)
+				}
+			}
 			if seen[part.ID] {
 				t.Errorf("category %q has duplicate part ID %q", category.Key, part.ID)
 			}
@@ -102,6 +112,7 @@ func TestValidateRejectsUnknownParts(t *testing.T) {
 		"mouth":      func(c *Config) { c.Mouth = "" },
 		"headgear":   func(c *Config) { c.Headgear = "horns" },
 		"accent":     func(c *Config) { c.Accent = "invisible" },
+		"skin":       func(c *Config) { c.Skin = "ultraviolet" },
 	}
 	for name, mutate := range mutations {
 		t.Run(name, func(t *testing.T) {
@@ -124,9 +135,25 @@ func TestParseJSONStrict(t *testing.T) {
 		t.Errorf("ParseJSON(valid) = %+v, want the default config", cfg)
 	}
 
+	// A legacy stored config without the skin key defaults to the catalog
+	// default tone.
+	if cfg.Skin != Default().Skin {
+		t.Errorf("legacy ParseJSON skin = %q, want default %q", cfg.Skin, Default().Skin)
+	}
+	full := `{"background":"aurora","head":"circle","eyes":"happy","mouth":"smile","headgear":"none","accent":"teal","skin":"espresso"}`
+	fullCfg, err := ParseJSON([]byte(full))
+	if err != nil {
+		t.Fatalf("ParseJSON(full) returned error: %v", err)
+	}
+	if fullCfg.Skin != "espresso" {
+		t.Errorf("ParseJSON(full).Skin = %q, want espresso", fullCfg.Skin)
+	}
+
 	for name, data := range map[string]string{
 		"unknown field":    `{"background":"aurora","head":"circle","eyes":"happy","mouth":"smile","headgear":"none","accent":"teal","evil":true}`,
 		"unknown value":    `{"background":"kryptonite","head":"circle","eyes":"happy","mouth":"smile","headgear":"none","accent":"teal"}`,
+		"unknown skin":     `{"background":"aurora","head":"circle","eyes":"happy","mouth":"smile","headgear":"none","accent":"teal","skin":"ultraviolet"}`,
+		"empty skin":       `{"background":"aurora","head":"circle","eyes":"happy","mouth":"smile","headgear":"none","accent":"teal","skin":""}`,
 		"missing field":    `{"background":"aurora","head":"circle","eyes":"happy","mouth":"smile","headgear":"none"}`,
 		"empty value":      `{"background":"","head":"circle","eyes":"happy","mouth":"smile","headgear":"none","accent":"teal"}`,
 		"malformed JSON":   `{"background":`,
@@ -163,6 +190,7 @@ func TestMarshalJSONStringRoundTrip(t *testing.T) {
 		Mouth:      "cat",
 		Headgear:   "crown",
 		Accent:     "amber",
+		Skin:       "bronze",
 	}
 	encoded, err := MarshalJSONString(cfg)
 	if err != nil {
@@ -187,6 +215,22 @@ func TestMarshalJSONStringRoundTrip(t *testing.T) {
 	}
 }
 
+func TestMarshalJSONStringNormalizesLegacySkin(t *testing.T) {
+	cfg := Default()
+	cfg.Skin = ""
+	encoded, err := MarshalJSONString(cfg)
+	if err != nil {
+		t.Fatalf("MarshalJSONString() returned error: %v", err)
+	}
+	decoded, err := ParseJSON([]byte(encoded))
+	if err != nil {
+		t.Fatalf("ParseJSON(MarshalJSONString(legacy)) returned error: %v", err)
+	}
+	if decoded.Skin != Default().Skin {
+		t.Errorf("normalized skin = %q, want %q", decoded.Skin, Default().Skin)
+	}
+}
+
 func TestFromQuery(t *testing.T) {
 	values := url.Values{
 		"background": {"meadow"},
@@ -195,16 +239,27 @@ func TestFromQuery(t *testing.T) {
 		"mouth":      {"grin"},
 		"headgear":   {"beanie"},
 		"accent":     {"rose"},
+		"skin":       {"cocoa"},
 	}
 	cfg, err := FromQuery(values)
 	if err != nil {
 		t.Fatalf("FromQuery(valid) returned error: %v", err)
 	}
-	if cfg.Background != "meadow" || cfg.Accent != "rose" {
+	if cfg.Background != "meadow" || cfg.Accent != "rose" || cfg.Skin != "cocoa" {
 		t.Errorf("FromQuery() = %+v", cfg)
 	}
 
-	// Missing parameters are rejected.
+	// Legacy preview URLs without skin are accepted with the default tone.
+	delete(values, "skin")
+	legacy, err := FromQuery(values)
+	if err != nil {
+		t.Fatalf("FromQuery(legacy) returned error: %v", err)
+	}
+	if legacy.Skin != Default().Skin {
+		t.Errorf("FromQuery(legacy).Skin = %q, want %q", legacy.Skin, Default().Skin)
+	}
+
+	// Missing required parameters are rejected.
 	delete(values, "accent")
 	if _, err := FromQuery(values); !errors.Is(err, ErrInvalidConfig) {
 		t.Errorf("FromQuery(missing accent) = %v, want ErrInvalidConfig", err)
@@ -213,6 +268,11 @@ func TestFromQuery(t *testing.T) {
 	values.Set("accent", "not-a-color")
 	if _, err := FromQuery(values); !errors.Is(err, ErrInvalidConfig) {
 		t.Errorf("FromQuery(invalid accent) = %v, want ErrInvalidConfig", err)
+	}
+	values.Set("accent", "rose")
+	values.Set("skin", "")
+	if _, err := FromQuery(values); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("FromQuery(empty skin) = %v, want ErrInvalidConfig", err)
 	}
 }
 
@@ -260,6 +320,8 @@ func TestRenderProducesWellFormedSVG(t *testing.T) {
 				cfg.Headgear = part.ID
 			case CategoryAccent:
 				cfg.Accent = part.ID
+			case CategorySkin:
+				cfg.Skin = part.ID
 			}
 			svg, err := Render(cfg)
 			if err != nil {
@@ -304,6 +366,40 @@ func TestRenderFullCatalogSample(t *testing.T) {
 	}
 }
 
+func TestRenderUsesSkinToneForHead(t *testing.T) {
+	light := Default()
+	light.Skin = "porcelain"
+	dark := Default()
+	dark.Skin = "espresso"
+	lightSVG, err := Render(light)
+	if err != nil {
+		t.Fatalf("Render(light) returned error: %v", err)
+	}
+	darkSVG, err := Render(dark)
+	if err != nil {
+		t.Fatalf("Render(dark) returned error: %v", err)
+	}
+	if !strings.Contains(string(lightSVG), skinColors["porcelain"]) {
+		t.Errorf("light render is missing the porcelain head fill")
+	}
+	if !strings.Contains(string(darkSVG), skinColors["espresso"]) {
+		t.Errorf("dark render is missing the espresso head fill")
+	}
+	if string(lightSVG) == string(darkSVG) {
+		t.Errorf("distinct skin tones produced identical SVGs")
+	}
+	// Legacy configs without a skin field render with the default tone.
+	legacy := Default()
+	legacy.Skin = ""
+	legacySVG, err := Render(legacy)
+	if err != nil {
+		t.Fatalf("Render(legacy) returned error: %v", err)
+	}
+	if !strings.Contains(string(legacySVG), skinColors[Default().Skin]) {
+		t.Errorf("legacy render is missing the default skin fill")
+	}
+}
+
 func TestRenderRejectsInvalidConfig(t *testing.T) {
 	cfg := Default()
 	cfg.Headgear = "horns-of-doom"
@@ -324,6 +420,7 @@ func TestRenderContainsNoCallerControlledData(t *testing.T) {
 		Mouth:      "open",
 		Headgear:   "antenna",
 		Accent:     "sky",
+		Skin:       "honey",
 	}
 	svg, err := Render(cfg)
 	if err != nil {

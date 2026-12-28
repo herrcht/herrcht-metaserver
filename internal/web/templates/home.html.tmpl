@@ -33,11 +33,11 @@
 				</div>
 			</div>
 			<form id="logout-form">
-				<button class="button" type="submit">{{.Bundle.T "common.log_out"}}</button>
+				<button class="button secondary" type="submit">{{.Bundle.T "common.log_out"}}</button>
 			</form>
 			{{else}}
 			<p>{{.Bundle.T "home.blurb"}}</p>
-			<p><a class="button" href="/login">{{.Bundle.T "common.sign_in"}}</a></p>
+			<p><a class="button primary" href="/login">{{.Bundle.T "common.sign_in"}}</a></p>
 			{{end}}
 		</section>
 	</main>

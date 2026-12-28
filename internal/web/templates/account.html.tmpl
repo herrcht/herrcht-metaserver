@@ -27,33 +27,60 @@
 		{{end}}
 
 		<section class="card">
-			<h2>{{.Bundle.T "account.profile"}}</h2>
-			<div class="row">
+			<h2>{{.Bundle.T "account.profile"}} <span class="{{.RoleClass}}">{{.RoleBadge}}</span></h2>
+			<div class="profile">
 				<img id="avatar-main" class="avatar-preview" src="/api/v1/avatars/{{.UserID}}" alt="" width="96" height="96">
-				<form id="name-form" style="flex: 1;">
+				<form id="name-form" class="profile-form">
 					<label for="display-name">{{.Bundle.T "account.display_name"}}</label>
 					<div class="row">
 						<input type="text" id="display-name" name="display_name" value="{{.DisplayName}}" maxlength="40" required>
-						<button class="button" type="submit">{{.Bundle.T "account.save_name"}}</button>
+						<button class="button primary" type="submit">{{.Bundle.T "account.save_name"}}</button>
 					</div>
-					<p class="muted" id="name-status"></p>
+					<label for="account-id">{{.Bundle.T "account.identifier"}}</label>
+					<div class="row identifier-row">
+						<input type="text" id="account-id" class="identifier-input" value="{{.AccountID}}" readonly>
+						<button class="button secondary compact" type="button" id="copy-id">{{.Bundle.T "account.copy"}}</button>
+					</div>
+					<p class="muted" id="copy-status" role="status"></p>
+					<p class="muted" id="name-status" role="status"></p>
 				</form>
+			</div>
+		</section>
+
+		<section class="card">
+			<h2>{{.Bundle.T "account.preferences"}}</h2>
+			<p class="muted">{{.Bundle.T "account.preferences_hint"}}</p>
+			<div class="pref-row">
+				<span class="pref-row-label" id="theme-label">{{.Bundle.T "common.theme"}}</span>
+				<div class="segmented" role="group" aria-labelledby="theme-label">
+					<button type="button" class="segment" data-theme-set="light">{{.Bundle.T "common.theme_light"}}</button>
+					<button type="button" class="segment" data-theme-set="dark">{{.Bundle.T "common.theme_dark"}}</button>
+					<button type="button" class="segment" data-theme-set="system">{{.Bundle.T "common.theme_system"}}</button>
+				</div>
+			</div>
+			<div class="pref-row">
+				<span class="pref-row-label" id="language-label">{{.Bundle.T "common.language"}}</span>
+				<div class="segmented" role="group" aria-labelledby="language-label">
+					{{range .Languages}}
+					<button type="button" class="segment" data-lang-set="{{.Code}}">{{.Label}}</button>
+					{{end}}
+				</div>
 			</div>
 		</section>
 
 		<section class="card">
 			<h2>{{.Bundle.T "account.avatar"}}</h2>
 			<p class="muted">{{.Bundle.T "account.avatar_hint"}}</p>
-			<div class="row">
-				<img id="avatar-live" class="avatar-preview" alt="" width="96" height="96">
-				<div style="flex: 1;">
-					<div id="avatar-selector"></div>
-					<div class="row">
-						<button class="button" type="button" id="avatar-save">{{.Bundle.T "account.save_avatar"}}</button>
-						<button class="button" type="button" id="avatar-random">{{.Bundle.T "account.randomize"}}</button>
-						<span class="muted" id="avatar-status"></span>
+			<div class="avatar-layout">
+				<div class="avatar-preview-pane">
+					<img id="avatar-live" class="avatar-preview avatar-preview-large" alt="" width="160" height="160">
+					<div class="avatar-actions">
+						<button class="button primary" type="button" id="avatar-save">{{.Bundle.T "account.save_avatar"}}</button>
+						<button class="button secondary" type="button" id="avatar-random">{{.Bundle.T "account.randomize"}}</button>
 					</div>
+					<p class="muted" id="avatar-status" role="status"></p>
 				</div>
+				<div id="avatar-selector" class="selector-grid"></div>
 			</div>
 		</section>
 
@@ -65,9 +92,9 @@
 					<span><strong>{{.Bundle.T "account.provider_google"}}</strong> — {{if .GoogleLinked}}{{.Bundle.T "account.status_linked"}}{{else}}{{.Bundle.T "account.status_not_linked"}}{{end}}</span>
 					<span>
 						{{if .GoogleLinked}}
-						<button class="button" type="button" data-unlink="google" {{if not .CanUnlink}}disabled title="{{.Bundle.T "account.unlink_last_title"}}"{{end}}>{{.Bundle.T "account.unlink"}}</button>
+						<button class="button secondary" type="button" data-unlink="google" {{if not .CanUnlink}}disabled title="{{.Bundle.T "account.unlink_last_title"}}"{{end}}>{{.Bundle.T "account.unlink"}}</button>
 						{{else if .GoogleEnabled}}
-						<a class="button" href="/api/v1/auth/google/link">{{.Bundle.T "account.link"}}</a>
+						<a class="button secondary" href="/api/v1/auth/google/link">{{.Bundle.T "account.link"}}</a>
 						{{else}}
 						<span class="muted">{{.Bundle.T "common.not_configured"}}</span>
 						{{end}}
@@ -77,22 +104,22 @@
 					<span><strong>{{.Bundle.T "account.provider_discord"}}</strong> — {{if .DiscordLinked}}{{.Bundle.T "account.status_linked"}}{{else}}{{.Bundle.T "account.status_not_linked"}}{{end}}</span>
 					<span>
 						{{if .DiscordLinked}}
-						<button class="button" type="button" data-unlink="discord" {{if not .CanUnlink}}disabled title="{{.Bundle.T "account.unlink_last_title"}}"{{end}}>{{.Bundle.T "account.unlink"}}</button>
+						<button class="button secondary" type="button" data-unlink="discord" {{if not .CanUnlink}}disabled title="{{.Bundle.T "account.unlink_last_title"}}"{{end}}>{{.Bundle.T "account.unlink"}}</button>
 						{{else if .DiscordEnabled}}
-						<a class="button" href="/api/v1/auth/discord/link">{{.Bundle.T "account.link"}}</a>
+						<a class="button secondary" href="/api/v1/auth/discord/link">{{.Bundle.T "account.link"}}</a>
 						{{else}}
 						<span class="muted">{{.Bundle.T "common.not_configured"}}</span>
 						{{end}}
 					</span>
 				</li>
 			</ul>
-			<p class="muted" id="identity-status"></p>
+			<p class="muted" id="identity-status" role="status"></p>
 		</section>
 
 		<section class="card">
 			<h2>{{.Bundle.T "account.session"}}</h2>
 			<form id="logout-form">
-				<button class="button" type="submit">{{.Bundle.T "common.log_out"}}</button>
+				<button class="button secondary" type="submit">{{.Bundle.T "common.log_out"}}</button>
 			</form>
 		</section>
 
@@ -102,7 +129,7 @@
 			<button class="button danger" type="button" id="delete-account">{{.Bundle.T "account.delete"}}</button>
 		</section>
 
-		<p><a href="/">{{.Bundle.T "common.back_home"}}</a></p>
+		<p><a class="back-link" href="/">{{.Bundle.T "common.back_home"}}</a></p>
 	</main>
 	<script>window.MS_AUTHED = {{.AuthedJS}};</script>
 	<script>window.MS_AVATAR_CATALOG = {{.CatalogJSON}};</script>

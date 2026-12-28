@@ -56,7 +56,6 @@ type Server struct {
 	accountTemplate   *template.Template
 	adminTemplate     *template.Template
 	forbiddenTemplate *template.Template
-	catalogJSON       template.JS
 	styleCSS          []byte
 	appJS             []byte
 	adminJS           []byte
@@ -66,11 +65,6 @@ type Server struct {
 // New parses the embedded templates and builds the web server. Template
 // parse failures are programmer errors and panic at startup.
 func New(opts Options) *Server {
-	catalog, err := json.Marshal(avatar.Catalog())
-	if err != nil {
-		// Marshaling the fixed catalog cannot realistically fail.
-		panic("web: marshal avatar catalog: " + err.Error())
-	}
 	styleCSS, err := fs.ReadFile(staticFS, "static/style.css")
 	if err != nil {
 		panic("web: read embedded style.css: " + err.Error())
@@ -89,7 +83,6 @@ func New(opts Options) *Server {
 		accountTemplate:   parsePage("account.html.tmpl"),
 		adminTemplate:     parsePage("admin.html.tmpl"),
 		forbiddenTemplate: template.Must(template.New("forbidden").Parse(forbiddenHTML)),
-		catalogJSON:       template.JS(catalog),
 		styleCSS:          styleCSS,
 		appJS:             appJS,
 		adminJS:           adminJS,
@@ -224,7 +217,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 // accountData is the view model for the account page.
 type accountData struct {
 	pageData
+	AccountID     int64
 	DisplayName   string
+	RoleBadge     string
+	RoleClass     string
 	CatalogJSON   template.JS
 	CurrentAvatar template.JS
 	I18nJS        template.JS
@@ -233,6 +229,22 @@ type accountData struct {
 	CanUnlink     bool
 	Message       string
 	MessageKind   string // "error" or "success"; empty renders no banner
+}
+
+// localizedCatalog returns the avatar part catalog with category and part
+// labels translated for the active language bundle. IDs and palette colors
+// remain server constants.
+func localizedCatalog(bundle *i18n.Bundle) []avatar.Category {
+	catalog := avatar.Catalog()
+	for i := range catalog {
+		category := &catalog[i]
+		category.Label = bundle.T("avatar.category." + category.Key)
+		for j := range category.Parts {
+			part := &category.Parts[j]
+			part.Label = bundle.T("avatar.part." + category.Key + "." + part.ID)
+		}
+	}
+	return catalog
 }
 
 // handleAccount renders the account management page. Unauthenticated
@@ -244,10 +256,27 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data, cookies := s.baseData(r, profile)
+	roleBadge := data.Bundle.T("account.role_user")
+	roleClass := "badge"
+	for _, role := range profile.Roles {
+		if role == auth.RoleAdminCode {
+			roleBadge = data.Bundle.T("account.role_admin")
+			roleClass = "badge badge-admin"
+			break
+		}
+	}
+	catalogJSON, err := json.Marshal(localizedCatalog(data.Bundle))
+	if err != nil {
+		// Marshaling the fixed catalog cannot realistically fail.
+		panic("web: marshal avatar catalog: " + err.Error())
+	}
 	page := accountData{
 		pageData:    data,
+		AccountID:   profile.UserID,
 		DisplayName: profile.DisplayName,
-		CatalogJSON: s.catalogJSON,
+		RoleBadge:   roleBadge,
+		RoleClass:   roleClass,
+		CatalogJSON: template.JS(catalogJSON),
 		CanUnlink:   len(profile.LinkedProviders) > 1,
 	}
 	linked := make(map[string]bool, len(profile.LinkedProviders))
@@ -270,6 +299,7 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 		"unlink_keep_one": data.Bundle.T("account.unlink_keep_one"),
 		"unlink_error":    data.Bundle.T("account.unlink_error"),
 		"delete_confirm":  data.Bundle.T("account.delete_confirm"),
+		"copied":          data.Bundle.T("account.copied"),
 	}))
 	page.Message, page.MessageKind = accountMessage(data.Bundle, r.URL.Query())
 	s.applyCookies(w, cookies)

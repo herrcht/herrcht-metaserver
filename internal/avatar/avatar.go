@@ -24,9 +24,11 @@ const (
 	CategoryMouth      = "mouth"
 	CategoryHeadgear   = "headgear"
 	CategoryAccent     = "accent"
+	CategorySkin       = "skin"
 )
 
-// Categories lists every avatar category in render order.
+// Categories lists every avatar category in render order. New categories
+// are appended so existing catalog positions stay stable.
 var Categories = []string{
 	CategoryBackground,
 	CategoryHead,
@@ -34,10 +36,13 @@ var Categories = []string{
 	CategoryMouth,
 	CategoryHeadgear,
 	CategoryAccent,
+	CategorySkin,
 }
 
 // Config is a combinatorial avatar selection: exactly one part ID per
-// category. It is serialized as JSON in users.avatar_config.
+// category. It is serialized as JSON in users.avatar_config. Rows written
+// before the skin category existed omit it; ParseJSON and FromQuery fill
+// the default tone so legacy data keeps rendering without a migration.
 type Config struct {
 	Background string `json:"background"`
 	Head       string `json:"head"`
@@ -45,12 +50,17 @@ type Config struct {
 	Mouth      string `json:"mouth"`
 	Headgear   string `json:"headgear"`
 	Accent     string `json:"accent"`
+	Skin       string `json:"skin"`
 }
 
-// Part is one selectable avatar part.
+// Part is one selectable avatar part. Color carries the fixed palette
+// value for color-swatch categories (background, accent, skin) so the UI
+// can render circular swatches without duplicating palette constants;
+// it is empty for shape/face/headgear parts.
 type Part struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
+	Color string `json:"color,omitempty"`
 }
 
 // Category describes a configurable category and its allowed parts, used
@@ -119,6 +129,16 @@ var catalog = map[string][]Part{
 		{ID: "rose", Label: "Rose"},
 		{ID: "slate", Label: "Slate"},
 	},
+	CategorySkin: {
+		{ID: "porcelain", Label: "Porcelain"},
+		{ID: "sand", Label: "Sand"},
+		{ID: "honey", Label: "Honey"},
+		{ID: "bronze", Label: "Bronze"},
+		{ID: "umber", Label: "Umber"},
+		{ID: "chestnut", Label: "Chestnut"},
+		{ID: "cocoa", Label: "Cocoa"},
+		{ID: "espresso", Label: "Espresso"},
+	},
 }
 
 // catalogLabels maps category keys to their human-readable labels.
@@ -129,6 +149,7 @@ var catalogLabels = map[string]string{
 	CategoryMouth:      "Mouth",
 	CategoryHeadgear:   "Headgear",
 	CategoryAccent:     "Accent",
+	CategorySkin:       "Skin tone",
 }
 
 // Catalog returns the full part catalog in render order. It is safe to
@@ -136,13 +157,33 @@ var catalogLabels = map[string]string{
 func Catalog() []Category {
 	out := make([]Category, 0, len(Categories))
 	for _, key := range Categories {
+		parts := make([]Part, len(catalog[key]))
+		for i, part := range catalog[key] {
+			part.Color = partColor(key, part.ID)
+			parts[i] = part
+		}
 		out = append(out, Category{
 			Key:   key,
 			Label: catalogLabels[key],
-			Parts: append([]Part(nil), catalog[key]...),
+			Parts: parts,
 		})
 	}
 	return out
+}
+
+// partColor returns the fixed palette color of a part, when it belongs to
+// a color-swatch category.
+func partColor(category, id string) string {
+	switch category {
+	case CategoryBackground:
+		return backgrounds[id].base
+	case CategoryAccent:
+		return accentColors[id]
+	case CategorySkin:
+		return skinColors[id]
+	default:
+		return ""
+	}
 }
 
 // Combinations reports the number of unique avatars the catalog can
@@ -165,6 +206,7 @@ func Default() Config {
 		Mouth:      "smile",
 		Headgear:   "none",
 		Accent:     "teal",
+		Skin:       "sand",
 	}
 }
 
@@ -192,6 +234,8 @@ func Random() (Config, error) {
 			cfg.Headgear = part.ID
 		case CategoryAccent:
 			cfg.Accent = part.ID
+		case CategorySkin:
+			cfg.Skin = part.ID
 		}
 	}
 	return cfg, nil
@@ -225,6 +269,14 @@ var ErrInvalidConfig = errors.New("avatar: invalid avatar configuration")
 // catalog. Unknown keys cannot appear here (they are rejected during JSON
 // decoding); Validate only polices the values.
 func Validate(cfg Config) error {
+	skin := cfg.Skin
+	if skin == "" {
+		// Configurations written before the skin category existed (and
+		// literal zero values in older callers) render with the default
+		// tone. Explicit empty wire values are rejected by ParseJSON and
+		// FromQuery before reaching Validate.
+		skin = Default().Skin
+	}
 	checks := []struct {
 		key   string
 		value string
@@ -235,6 +287,7 @@ func Validate(cfg Config) error {
 		{CategoryMouth, cfg.Mouth},
 		{CategoryHeadgear, cfg.Headgear},
 		{CategoryAccent, cfg.Accent},
+		{CategorySkin, skin},
 	}
 	for _, check := range checks {
 		if !hasPart(check.key, check.value) {
@@ -261,10 +314,22 @@ func hasPart(category, partID string) bool {
 // fields and out-of-catalog part IDs are rejected with ErrInvalidConfig.
 // Raw client input is never echoed back in the error.
 func ParseJSON(data []byte) (Config, error) {
+	// Decode through a wire shape so an absent skin field (legacy stored
+	// rows) defaults to the catalog default, while an explicitly empty or
+	// invalid skin value is still rejected.
+	type wireConfig struct {
+		Background string  `json:"background"`
+		Head       string  `json:"head"`
+		Eyes       string  `json:"eyes"`
+		Mouth      string  `json:"mouth"`
+		Headgear   string  `json:"headgear"`
+		Accent     string  `json:"accent"`
+		Skin       *string `json:"skin"`
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	var cfg Config
-	if err := dec.Decode(&cfg); err != nil {
+	var wire wireConfig
+	if err := dec.Decode(&wire); err != nil {
 		if isUnknownFieldError(err) {
 			return Config{}, fmt.Errorf("%w: unknown field in avatar config", ErrInvalidConfig)
 		}
@@ -273,6 +338,21 @@ func ParseJSON(data []byte) (Config, error) {
 	// Reject trailing JSON content (e.g. two concatenated objects).
 	if dec.More() {
 		return Config{}, fmt.Errorf("%w: trailing JSON content", ErrInvalidConfig)
+	}
+	cfg := Config{
+		Background: wire.Background,
+		Head:       wire.Head,
+		Eyes:       wire.Eyes,
+		Mouth:      wire.Mouth,
+		Headgear:   wire.Headgear,
+		Accent:     wire.Accent,
+		Skin:       Default().Skin,
+	}
+	if wire.Skin != nil {
+		if *wire.Skin == "" {
+			return Config{}, fmt.Errorf("%w: unknown %s part", ErrInvalidConfig, CategorySkin)
+		}
+		cfg.Skin = *wire.Skin
 	}
 	if err := Validate(cfg); err != nil {
 		return Config{}, err
@@ -287,7 +367,12 @@ func isUnknownFieldError(err error) bool {
 }
 
 // MarshalJSONString encodes the configuration as compact JSON for storage.
+// A legacy zero-value skin is normalized to the default tone so persisted
+// payloads always carry the complete category set.
 func MarshalJSONString(cfg Config) (string, error) {
+	if cfg.Skin == "" {
+		cfg.Skin = Default().Skin
+	}
 	data, err := json.Marshal(cfg)
 	if err != nil {
 		return "", fmt.Errorf("avatar: marshal config: %w", err)
@@ -295,8 +380,10 @@ func MarshalJSONString(cfg Config) (string, error) {
 	return string(data), nil
 }
 
-// FromQuery builds a configuration from URL query parameters. Every one of
-// the six category parameters must be present and valid.
+// FromQuery builds a configuration from URL query parameters. The original
+// six category parameters are required; skin is optional for backward
+// compatibility with older preview URLs, but an explicitly empty or
+// unknown skin value is rejected.
 func FromQuery(values url.Values) (Config, error) {
 	get := func(key string) (string, error) {
 		v := values.Get(key)
@@ -329,6 +416,16 @@ func FromQuery(values url.Values) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	// Missing skin defaults to the catalog default for backward
+	// compatibility with older preview URLs; an explicitly empty value is
+	// rejected.
+	skin := Default().Skin
+	if values.Has(CategorySkin) {
+		skin = values.Get(CategorySkin)
+		if skin == "" {
+			return Config{}, fmt.Errorf("%w: missing %q parameter", ErrInvalidConfig, CategorySkin)
+		}
+	}
 	cfg := Config{
 		Background: background,
 		Head:       head,
@@ -336,6 +433,7 @@ func FromQuery(values url.Values) (Config, error) {
 		Mouth:      mouth,
 		Headgear:   headgear,
 		Accent:     accent,
+		Skin:       skin,
 	}
 	if err := Validate(cfg); err != nil {
 		return Config{}, err

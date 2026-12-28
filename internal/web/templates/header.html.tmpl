@@ -2,30 +2,19 @@
 <header class="site-header">
 	<div class="header-top">
 		<a class="brand" href="/">{{.Bundle.T "common.app_name"}}</a>
-		<nav class="site-nav" aria-label="Main">
+		<nav class="site-nav" aria-label="{{.Bundle.T "common.main_navigation"}}">
 			{{if .Authed}}
-			<a href="/account">{{.Bundle.T "account.heading"}}</a>
 			{{if .AdminAccess}}
-			<a href="/admin/rbac">{{.Bundle.T "admin.nav"}}</a>
+			<a class="nav-link" href="/admin/rbac">{{.Bundle.T "admin.nav"}}</a>
 			{{end}}
+			<a class="account-pill" href="/account">
+				<img class="header-avatar" src="/api/v1/avatars/{{.UserID}}" alt="" width="28" height="28">
+				<span>{{.Bundle.T "account.heading"}}</span>
+			</a>
 			{{else}}
-			<a href="/login">{{.Bundle.T "common.sign_in"}}</a>
+			<a class="pill-button" href="/login">{{.Bundle.T "common.sign_in"}}</a>
 			{{end}}
 		</nav>
-	</div>
-	<div class="header-prefs">
-		<div class="pref-group" role="group" aria-label="{{.Bundle.T "common.theme"}}">
-			<span class="pref-label">{{.Bundle.T "common.theme"}}</span>
-			<button type="button" class="pref-button" data-theme-set="light">{{.Bundle.T "common.theme_light"}}</button>
-			<button type="button" class="pref-button" data-theme-set="dark">{{.Bundle.T "common.theme_dark"}}</button>
-			<button type="button" class="pref-button" data-theme-set="system">{{.Bundle.T "common.theme_system"}}</button>
-		</div>
-		<div class="pref-group" role="group" aria-label="{{.Bundle.T "common.language"}}">
-			<span class="pref-label">{{.Bundle.T "common.language"}}</span>
-			{{range .Languages}}
-			<button type="button" class="pref-button" data-lang-set="{{.Code}}">{{.Label}}</button>
-			{{end}}
-		</div>
 	</div>
 </header>
 {{end}}

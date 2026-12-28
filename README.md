@@ -88,11 +88,13 @@ curl http://localhost:8080/readyz    # readiness -> 200 {"status":"ready"} (data
 
 The service ships a minimal server-rendered UI (stdlib `html/template` + `embed.FS`, no build step):
 
-- `GET /` — status page: sign-in link when unauthenticated; the internal profile (display name + generated SVG avatar) and a CSRF-protected logout button when authenticated.
+- `GET /` — status page: sign-in pill when unauthenticated; the internal profile (display name + generated SVG avatar) and a CSRF-protected logout button when authenticated.
 - `GET /login` — provider buttons with `return_to` propagation; unconfigured providers are shown as disabled.
-- `GET /account` — profile editor: display name, combinatorial avatar selector with live preview, linked-provider management (link/unlink Google & Discord), and account deletion.
+- `GET /account` — account editor: read-only monospace account ID with copy action and role badge, display name, **Preferences** (segmented light/dark/system theme and English/Portuguese language controls), combinatorial avatar selector with live preview (two columns on desktop with a sticky preview and circular color swatches for background, accent, and skin tone), linked-provider management (link/unlink Google & Discord), session logout, and account deletion.
 
-The UI is responsive (mobile → extra-large breakpoints with fractional-DPI-safe ranges), supports **light/dark/system theming** and **English/Portuguese** localization. Preferences persist in the database for signed-in users and in `localStorage` + non-secret cookies for anonymous visitors, with a pre-paint bootstrap script preventing theme flashes. The translation registry (`internal/i18n`) is extensible: a new language is a new embedded catalog file.
+Avatars combine 8 backgrounds × 6 heads × 6 eyes × 6 mouths × 7 headgear × 8 accents × 8 skin tones (774,144 combinations). Configurations saved before skin tones existed remain valid and render with the default `sand` tone.
+
+The UI is responsive (mobile → extra-large breakpoints with fractional-DPI-safe ranges), follows a high-contrast Apple/Google/Braun-inspired grid, supports **light/dark/system theming** and **English/Portuguese** localization. Preferences persist in the database for signed-in users and in `localStorage` + non-secret cookies for anonymous visitors, with a pre-paint bootstrap script preventing theme flashes. The translation registry (`internal/i18n`) is extensible: a new language is a new embedded catalog file.
 
 The underlying API:
 
@@ -102,14 +104,26 @@ The underlying API:
 | `GET` | `/api/v1/auth/{provider}/link` | Authenticated; attaches a verified external identity to the current account |
 | `GET` | `/api/v1/auth/{provider}/callback` | Completes login/link transactions (PKCE + state + nonce validated), issues internal credentials |
 | `POST` | `/api/v1/auth/logout` | CSRF-protected; revokes the current refresh token; clears all auth cookies |
-| `GET` | `/api/v1/auth/me` | Profile (`id`, `display_name`, `avatar_config`, `avatar_url`, `linked_providers`); `401` when unauthenticated |
-| `PATCH` | `/api/v1/account` | CSRF-protected; updates `display_name` and/or `avatar_config` |
+| `GET` | `/api/v1/auth/me` | Profile (`id`, `display_name`, `avatar_config`, `avatar_url`, `linked_providers`, `theme_preference`, `preferred_language`, `roles`, `permissions`); `401` when unauthenticated |
+| `PATCH` | `/api/v1/account` | CSRF-protected; updates `display_name`, `avatar_config`, `theme_preference`, and/or `preferred_language` |
 | `DELETE` | `/api/v1/account` | CSRF-protected; deletes the account (cascades identities & refresh tokens); `204` |
 | `DELETE` | `/api/v1/account/identities/{provider}` | CSRF-protected; unlinks a provider (`409` for the last identity) |
 | `GET` | `/api/v1/avatars/preview` | Renders a catalog avatar selection as `image/svg+xml` |
 | `GET` | `/api/v1/avatars/{userID}` | Renders an account's stored avatar |
 
 Global RBAC completes the auth milestone: every privileged action is an explicit permission, grouped into roles (`USER`, `MODERATOR`, `ADMIN` are built-in and protected) and assigned globally to accounts. The `/admin/rbac` page (admin navigation only) provides role CRUD and user lookup/assignment; the API lives under `/api/v1/admin/*` behind `auth.RequirePermission` middleware, with anti-lockout rules (the `ADMIN` role can never be stripped from the last admin, nor lose its role-management permissions) and zero-PII audit logging. The first administrators can be bootstrapped via the `ADMIN_ALLOWLIST` configuration (`provider:subject` entries).
+
+Administrators can also be promoted or revoked from the command line against the configured database (`DB_DRIVER` / `DB_DSN`, including `.env`):
+
+```bash
+# Promote the internal account ID shown on /account to ADMIN (adds ADMIN alongside USER)
+go run ./cmd/metaserver admin 1
+
+# Revoke ADMIN and ensure the account remains a normal USER
+go run ./cmd/metaserver admin --revoke 1
+```
+
+With a built binary, the same commands are `./bin/metaserver admin <account-id>` and `./bin/metaserver admin --revoke <account-id>`. The identifier must be a positive integer; unknown accounts and invalid identifiers fail with a clear message and a non-zero exit code.
 
 To enable a provider, set its OIDC client credentials and the cookie secret:
 

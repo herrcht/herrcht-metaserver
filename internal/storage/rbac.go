@@ -140,6 +140,19 @@ func (r *RBACRepository) GetRole(ctx context.Context, id int64) (*domain.Role, e
 	return role, nil
 }
 
+// GetRoleByCode loads a single role by its immutable code.
+func (r *RBACRepository) GetRoleByCode(ctx context.Context, code string) (*domain.Role, error) {
+	row := r.db.QueryRowContext(ctx, roleSelectSQL+` WHERE code = ?`, code)
+	role, err := scanRole(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, domain.ErrRoleNotFound
+		}
+		return nil, err
+	}
+	return role, nil
+}
+
 // ListRolePermissions returns the permission codes granted to a role.
 func (r *RBACRepository) ListRolePermissions(ctx context.Context, roleID int64) ([]string, error) {
 	rows, err := r.db.QueryContext(ctx,
@@ -444,6 +457,45 @@ func (r *RBACRepository) SearchUsers(ctx context.Context, query string, page, si
 		return nil, 0, fmt.Errorf("storage: iterate users: %w", err)
 	}
 	return users, total, nil
+}
+
+// EnsureUserRoleByCode grants a role to an account by role code. It returns
+// true when a new assignment row was created and false when the account
+// already held the role (idempotent).
+func (r *RBACRepository) EnsureUserRoleByCode(ctx context.Context, userID int64, roleCode string, assignedBy int64) (bool, error) {
+	role, err := r.GetRoleByCode(ctx, roleCode)
+	if err != nil {
+		return false, err
+	}
+	_, err = r.db.ExecContext(ctx,
+		`INSERT INTO user_roles (user_id, role_id, assigned_by, assigned_at) VALUES (?, ?, ?, ?)`,
+		userID, role.ID, nullableInt64(assignedBy), ts(time.Now().UTC()))
+	if err != nil {
+		if isUniqueViolation(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("storage: grant role %q: %w", roleCode, err)
+	}
+	return true, nil
+}
+
+// RemoveUserRoleByCode removes one global role assignment from an account
+// by role code. It returns true when an assignment row was removed.
+func (r *RBACRepository) RemoveUserRoleByCode(ctx context.Context, userID int64, roleCode string) (bool, error) {
+	role, err := r.GetRoleByCode(ctx, roleCode)
+	if err != nil {
+		return false, err
+	}
+	res, err := r.db.ExecContext(ctx,
+		`DELETE FROM user_roles WHERE user_id = ? AND role_id = ?`, userID, role.ID)
+	if err != nil {
+		return false, fmt.Errorf("storage: revoke role %q: %w", roleCode, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("storage: revoke role rows affected: %w", err)
+	}
+	return affected > 0, nil
 }
 
 // EnsureUserRoleByProviderIdentity grants a role to the account linked to

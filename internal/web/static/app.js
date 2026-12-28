@@ -1,9 +1,9 @@
 // Herrcht Metaserver — shared front-end behavior (vanilla JS, no build
 // step): theme/language preference controls, logout, and the account page
-// wiring (avatar selector, profile form, provider unlinking, account
-// deletion). Page-specific data is injected by the server templates into
-// window.MS_AVATAR_CATALOG, window.MS_AVATAR, window.MS_I18N, and
-// window.MS_AUTHED.
+// wiring (avatar selector, profile form, account ID copy, provider
+// unlinking, account deletion). Page-specific data is injected by the
+// server templates into window.MS_AVATAR_CATALOG, window.MS_AVATAR,
+// window.MS_I18N, and window.MS_AUTHED.
 (function () {
 	'use strict';
 
@@ -102,6 +102,45 @@
 		});
 	}
 
+	initCopyIdentifier();
+
+	function initCopyIdentifier() {
+		var copyButton = document.getElementById('copy-id');
+		var identifierInput = document.getElementById('account-id');
+		if (!copyButton || !identifierInput) {
+			return;
+		}
+		var i18n = window.MS_I18N || {};
+		var status = document.getElementById('copy-status');
+		var clearTimer = null;
+
+		function showCopied() {
+			if (!status) {
+				return;
+			}
+			status.textContent = i18n.copied || 'Copied.';
+			clearTimeout(clearTimer);
+			clearTimer = setTimeout(function () {
+				status.textContent = '';
+			}, 2000);
+		}
+
+		copyButton.addEventListener('click', function () {
+			var value = identifierInput.value;
+			if (navigator.clipboard && navigator.clipboard.writeText) {
+				navigator.clipboard.writeText(value).then(showCopied).catch(function () {
+					identifierInput.select();
+					document.execCommand('copy');
+					showCopied();
+				});
+				return;
+			}
+			identifierInput.select();
+			document.execCommand('copy');
+			showCopied();
+		});
+	}
+
 	// Account page wiring (present only when the avatar selector exists).
 	if (document.getElementById('avatar-selector') && window.MS_AVATAR_CATALOG) {
 		initAccountPage();
@@ -111,6 +150,7 @@
 		var i18n = window.MS_I18N || {};
 		var avatarState = window.MS_AVATAR || {};
 		var catalog = window.MS_AVATAR_CATALOG;
+		var selector = document.getElementById('avatar-selector');
 
 		function setStatus(id, text) {
 			var el = document.getElementById(id);
@@ -134,13 +174,21 @@
 			}
 		}
 
+		function syncSelected() {
+			selector.querySelectorAll('.part').forEach(function (button) {
+				var category = button.getAttribute('data-category');
+				var part = button.getAttribute('data-part');
+				button.setAttribute('aria-pressed', String(avatarState[category] === part));
+			});
+		}
+
 		function renderSelector() {
-			var container = document.getElementById('avatar-selector');
-			container.innerHTML = '';
+			selector.innerHTML = '';
 			catalog.forEach(function (category) {
 				var row = document.createElement('div');
 				row.className = 'selector-row';
 				var label = document.createElement('label');
+				label.className = 'selector-label';
 				label.textContent = category.label;
 				row.appendChild(label);
 				var parts = document.createElement('div');
@@ -149,17 +197,28 @@
 					var button = document.createElement('button');
 					button.type = 'button';
 					button.className = 'part';
-					button.textContent = part.label;
+					button.setAttribute('data-category', category.key);
+					button.setAttribute('data-part', part.id);
 					button.setAttribute('aria-pressed', String(avatarState[category.key] === part.id));
+					if (part.color) {
+						// Backgrounds, accents, and skin tones render as
+						// circular color swatches with accessible labels.
+						button.className = 'part part-swatch';
+						button.style.backgroundColor = part.color;
+						button.setAttribute('aria-label', part.label);
+						button.title = part.label;
+					} else {
+						button.textContent = part.label;
+					}
 					button.addEventListener('click', function () {
 						avatarState[category.key] = part.id;
-						renderSelector();
+						syncSelected();
 						updatePreview();
 					});
 					parts.appendChild(button);
 				});
 				row.appendChild(parts);
-				container.appendChild(row);
+				selector.appendChild(row);
 			});
 		}
 
@@ -191,10 +250,27 @@
 			});
 		}
 
+		function refreshSavedAvatars() {
+			// Keep the profile card and header avatar in sync with the
+			// editor after a successful save, cache-busting the same
+			// single avatar endpoint.
+			var bust = '?v=' + Date.now();
+			document.querySelectorAll('#avatar-main, .header-avatar').forEach(function (img) {
+				var base = (img.getAttribute('src') || '').split('?')[0];
+				if (base) {
+					img.src = base + bust;
+				}
+			});
+		}
+
 		var saveAvatar = document.getElementById('avatar-save');
 		if (saveAvatar) {
 			saveAvatar.addEventListener('click', function () {
-				patchAccount({ avatar_config: avatarState }, 'avatar-status');
+				patchAccount({ avatar_config: avatarState }, 'avatar-status').then(function (ok) {
+					if (ok) {
+						refreshSavedAvatars();
+					}
+				});
 			});
 		}
 
@@ -205,7 +281,7 @@
 					var parts = category.parts;
 					avatarState[category.key] = parts[Math.floor(Math.random() * parts.length)].id;
 				});
-				renderSelector();
+				syncSelected();
 				updatePreview();
 			});
 		}
@@ -252,6 +328,7 @@
 		}
 
 		renderSelector();
+		syncSelected();
 		updatePreview();
 	}
 })();
