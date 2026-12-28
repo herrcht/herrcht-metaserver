@@ -1,55 +1,34 @@
-# Herrcht — Metaserver
+# Herrcht Metaserver (`herrcht-metaserver`)
 
-### About the Project
-**Herrcht Metaserver** is the official public server directory for [**Herrcht**](https://github.com/herrcht), an open-source, self-hosted multiplayer strategy and civilization management game.
+> **Status: Frozen — Rewrite in Progress (Go)**
+>
+> The current static `servers.json` (Schema v2) directory in this repository is **frozen** for compatibility with the `0.4.x` release line and is no longer accepting new Pull Requests for community server listings.
+>
+> `herrcht-metaserver` is currently being rebuilt from the ground up as a dynamic **Go** service. Following the release of **Herrcht `v0.5.0`**, community server registration, voting, and comments will be handled through a dedicated page hosted at **[https://herrcht.fgd-sys.site/](https://herrcht.fgd-sys.site/)** alongside the web launcher.
 
-- **Purpose:** Provides a curated, Git-backed list of community-hosted `herrcht-server` instances so players can discover public servers directly in `herrcht-client`.
-- **Governance (JIT Approach):** As the project is under active early development, submission rules, validation schemas, and directory standards will be introduced incrementally based on actual demand.
+---
 
-### How to Submit a Public Server
+## Current Availability (Legacy `0.4.x` Compatibility)
 
-1. Fork this repository and copy `example/slug.json` to `servers/<your-server-id>.json`.
-2. **Filename & ID rule:** `slug` represents your server's unique URL-safe identifier (`kebab-case`, e.g., `servers/my-server.json`). The `"id"` field inside the JSON **must match the filename** without `.json` (e.g., `"id": "my-server"`).
-3. Fill in your server metadata:
-   - `id`: Unique identifier matching the filename (`^[a-z0-9-]+$`).
-   - `name`: Public display name of your server.
-   - `baseUrl`: Public HTTPS URL of your `herrcht-server` instance (without trailing slash).
-   - `region`: Physical/network hosting region code (see supported regions below).
-   - `languages`: Array of BCP 47 language tags tolerated/supported for player communication in this instance (e.g., `["en-US"]` or `["en-US", "pt-BR"]`).
-   - `official`: Must be `false` for community-hosted servers.
-   - `description` *(optional)*: Default short summary of your instance. When `descriptions` includes an English key (such as `"en-US"`), `description` **must match that English value identically**.
-   - `descriptions` *(optional)*: Object mapping BCP 47 language tags to localized descriptions displayed in `herrcht-client` according to the player's active language. Its keys **must match the exact set of tags declared in `languages`** (e.g., `{"en-US": "Main server.", "pt-BR": "Servidor principal."}`).
-   - `tags` *(optional)*: Up to 5 lowercase tags **always in English** chosen from the allowed list below. Do **not** include `"official"` manually—it is reserved and injected automatically during the build for official instances.
-4. Open a **Pull Request** targeting `main`. Automated checks (`python3 scripts/build_registry.py validate`) will verify your JSON schema, allowed tags/regions, and i18n consistency before a maintainer merges it.
+To avoid breaking existing `0.4.x` clients during the transition, the last frozen static snapshot continues to be served at:
 
-#### Supported Regions (`region`)
-| Code | Region | Status |
-| :--- | :--- | :--- |
-| `NA` | North America | Supported |
-| `SA` | South America | Supported |
-| `EU` | Europe | Supported |
-| `AS` | Asia | Supported |
-| `OC` | Oceania | Supported |
-| `AF` | Africa | Supported |
-| `ME` | Middle East | Supported |
-| `GLOBAL` | Global / Multi-region | Supported |
-| `CN` | China | **Not supported** *(special case — rejected by validation)* |
+- **Endpoint:** `https://meta.fgd-sys.site/servers.json`
+- **Schema Version:** `2` (`schemaVersion: 2`)[cite: 11]
+- **Role:** Read-only public directory for independent server discovery (this service holds no authority over individual game server accounts, worlds, or economies)[cite: 11].
 
-#### Allowed Tags (`tags` — English only)
-`standard`, `fast`, `hardcore`, `casual`, `pvp`, `pve`, `coop`, `roleplay`, `modded`, `community`, `seasonal`  
-*(Note: `official` is automatically injected by the build script when `official: true`.)*
+GitHub Pages publishing for this repository has been deprecated in favor of the upcoming Go service deployment.
 
-### Published Artifacts
-When changes are merged into `main`, GitHub Actions validates all entries and runs `python3 scripts/build_registry.py build` to publish:
-- `servers.json`: Master directory index (`schemaVersion: 2`) containing the default `description` fallback and the full `descriptions` localization map.
-- `servers.<locale>.json`: Pre-localized flat directory feeds per language (e.g., `servers.en.json`, `servers.en-us.json`, `servers.pt.json`, `servers.pt-br.json`).
+---
 
-### Community Standards
-Please read our [Code of Conduct](CODE_OF_CONDUCT.md) before participating in this repository.
+## What Is Coming in `v0.5.0+`
 
-### Contact & Support
-- Open an **Issue** or **Discussion** in this repository.
-- Contact the maintainer: `@cosmosurtada`
+The Go rewrite replaces the manual Git/Pull Request workflow with a self-contained HTTP service while preserving discovery compatibility with `herrcht-client` and `herrcht-launcher-web`:
 
-### License
-This project is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see the [LICENSE](LICENSE) file for details.
+- **Built-in OIDC Authentication:** Sign in with **Google** or **Discord** (scoped strictly to the metaserver catalog — completely decoupled from game server accounts).
+- **Community Server Management:** Authenticated server operators will be able to submit, update, and remove their own server listings via a dedicated web page at `https://herrcht.fgd-sys.site/`.
+- **Community Voting & Comments:** `UP` / `DOWN` voting and server comments surfaced directly inside the web launcher.
+- **Schema v2 Compatibility:** Continued exposure of `/servers.json` with multilingual descriptions (`descriptions` map) and canonical tags.
+
+## License
+
+This project is licensed under the terms of the repository's `LICENSE` file.
