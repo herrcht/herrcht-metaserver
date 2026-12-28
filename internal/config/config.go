@@ -33,6 +33,17 @@ type Config struct {
 	// CORSAllowedOrigins is the strict allowlist of origins permitted to
 	// call the API. Never "*" in production.
 	CORSAllowedOrigins []string
+	// OIDCGoogleClientID and OIDCGoogleClientSecret are the Google OIDC
+	// client credentials. Empty values disable the provider.
+	OIDCGoogleClientID     string
+	OIDCGoogleClientSecret string
+	// OIDCDiscordClientID and OIDCDiscordClientSecret are the Discord OIDC
+	// client credentials. Empty values disable the provider.
+	OIDCDiscordClientID     string
+	OIDCDiscordClientSecret string
+	// AdminAllowlist lists the OIDC subject IDs granted catalog admin
+	// rights (e.g. managing the `official` flag and moderating content).
+	AdminAllowlist []string
 	// AppEnv identifies the deployment environment.
 	AppEnv EnvName
 }
@@ -41,12 +52,17 @@ type Config struct {
 // Unset variables fall back to sane local-development defaults.
 func Load() (Config, error) {
 	cfg := Config{
-		HTTPAddr:           getEnv("HTTP_ADDR", ":8080"),
-		PublicBaseURL:      getEnv("PUBLIC_BASE_URL", "http://localhost:8080"),
-		DBDriver:           getEnv("DB_DRIVER", "sqlite"),
-		DBDSN:              getEnv("DB_DSN", "data/metaserver.db"),
-		CORSAllowedOrigins: splitList(getEnv("CORS_ALLOWED_ORIGINS", "")),
-		AppEnv:             EnvName(getEnv("APP_ENV", string(EnvDevelopment))),
+		HTTPAddr:                getEnv("HTTP_ADDR", ":8080"),
+		PublicBaseURL:           getEnv("PUBLIC_BASE_URL", "http://localhost:8080"),
+		DBDriver:                getEnv("DB_DRIVER", "sqlite"),
+		DBDSN:                   getEnv("DB_DSN", "data/metaserver.db"),
+		CORSAllowedOrigins:      splitList(getEnv("CORS_ALLOWED_ORIGINS", "")),
+		OIDCGoogleClientID:      getEnv("OIDC_GOOGLE_CLIENT_ID", ""),
+		OIDCGoogleClientSecret:  getEnv("OIDC_GOOGLE_CLIENT_SECRET", ""),
+		OIDCDiscordClientID:     getEnv("OIDC_DISCORD_CLIENT_ID", ""),
+		OIDCDiscordClientSecret: getEnv("OIDC_DISCORD_CLIENT_SECRET", ""),
+		AdminAllowlist:          splitList(getEnv("ADMIN_ALLOWLIST", "")),
+		AppEnv:                  EnvName(getEnv("APP_ENV", string(EnvDevelopment))),
 	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -73,6 +89,15 @@ func (c Config) Validate() error {
 	}
 	if c.DBDriver == "postgres" && c.DBDSN == "" {
 		return fmt.Errorf("config: DB_DSN is required when DB_DRIVER is \"postgres\"")
+	}
+
+	// OIDC client credentials must always be provided as a pair; a client
+	// ID without its secret (or vice versa) is a misconfiguration.
+	if (c.OIDCGoogleClientID == "") != (c.OIDCGoogleClientSecret == "") {
+		return fmt.Errorf("config: OIDC_GOOGLE_CLIENT_ID and OIDC_GOOGLE_CLIENT_SECRET must be set together")
+	}
+	if (c.OIDCDiscordClientID == "") != (c.OIDCDiscordClientSecret == "") {
+		return fmt.Errorf("config: OIDC_DISCORD_CLIENT_ID and OIDC_DISCORD_CLIENT_SECRET must be set together")
 	}
 
 	parsed, err := url.Parse(c.PublicBaseURL)
