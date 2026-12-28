@@ -20,7 +20,7 @@ Last updated: 2026-12-27
   - `internal/http`: stdlib `ServeMux` router with middleware chain (request ID, structured zero-PII JSON logging via `log/slog`, panic recovery, security headers, strict CORS allowlist).
   - Endpoints: `GET /healthz` → `200 {"status":"ok"}`; `GET /readyz` → database ping, `200 {"status":"ready"}` or `503`; unknown routes return RFC 9457 `application/problem+json`.
   - Tests for `internal/config`, `internal/domain`, `internal/storage` (migration idempotency, readiness, constraints), and HTTP handlers (`/healthz`, `/readyz`, CORS, recovery).
-  - Tooling: `.gitignore` for Go artifacts/local DBs, `.env.example` with documented variables.
+  - Tooling: `.gitignore` for Go artifacts/local DBs, `.env.example` with documented variables, `docker-compose.dev.yml` (PostgreSQL 17 dev database with persistent volume and `pg_isready` healthcheck), and local development instructions in `README.md`.
 - [ ] Subissue 2: Google & Discord OIDC authentication and session management
 - [ ] Subissue 3: Schema v2 directory endpoints and community server CRUD
 - [ ] Subissue 4: `UP` / `DOWN` voting API
