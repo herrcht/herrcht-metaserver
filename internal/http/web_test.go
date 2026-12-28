@@ -313,6 +313,112 @@ func TestWebAccountPageAuthenticated(t *testing.T) {
 	}
 }
 
+func TestWebAccountPageProfileDetailsAndPreferences(t *testing.T) {
+	rig := newTestRig(t)
+	loginRec := performGoogleLogin(t, rig, "/")
+	cookies := sessionCookies(t, loginRec)
+
+	req := httptest.NewRequest(http.MethodGet, "/account", nil)
+	for _, cookie := range cookies {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	body := rec.Body.String()
+
+	// Account identifier is rendered read-only with a copy action, and
+	// the role badge reflects the baseline USER role.
+	for _, fragment := range []string{
+		`id="account-id"`,
+		`value="1"`,
+		`readonly`,
+		`id="copy-id"`,
+		`>Copy</button>`,
+		`class="badge">User</span>`,
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("account page is missing %q", fragment)
+		}
+	}
+	// Theme and language preferences live on the account page as
+	// segmented controls.
+	for _, fragment := range []string{
+		"Preferences",
+		`data-theme-set="light"`,
+		`data-theme-set="dark"`,
+		`data-theme-set="system"`,
+		`data-lang-set="en"`,
+		`data-lang-set="pt"`,
+		`class="segmented"`,
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("account page is missing preference control %q", fragment)
+		}
+	}
+	// The shared header no longer carries the preference selectors.
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	for _, cookie := range cookies {
+		req.AddCookie(cookie)
+	}
+	homeRec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(homeRec, req)
+	homeBody := homeRec.Body.String()
+	if strings.Contains(homeBody, `data-theme-set`) || strings.Contains(homeBody, `data-lang-set`) {
+		t.Errorf("home page header still renders theme/language selectors")
+	}
+	if !strings.Contains(homeBody, `class="account-pill"`) || !strings.Contains(homeBody, `class="header-avatar"`) {
+		t.Errorf("home page header is missing the avatar + account pill")
+	}
+	// The signed-out header offers the sign-in pill.
+	anonRec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(anonRec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if !strings.Contains(anonRec.Body.String(), `class="pill-button"`) {
+		t.Errorf("anonymous header is missing the sign-in pill")
+	}
+}
+
+func TestWebAccountPageAdminRoleBadgeAndLocalizedCatalog(t *testing.T) {
+	rig, cookies, csrf := adminRig(t)
+	// Persist Portuguese so the account page and embedded avatar catalog
+	// render localized labels.
+	doJSON(t, rig, http.MethodPatch, "/api/v1/account", cookies, csrf,
+		map[string]any{"preferred_language": "pt"}, nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/account", nil)
+	for _, cookie := range cookies {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	body := rec.Body.String()
+	for _, fragment := range []string{
+		`class="badge badge-admin">ADMIN</span>`,
+		"Preferências",
+		"Tom de pele",
+		`"key":"skin"`,
+		`"label":"Fundo"`,
+		`"label":"Acessório"`,
+		`"color":"#`,
+		">Copiar</button>",
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("localized admin account page is missing %q", fragment)
+		}
+	}
+	// No English avatar editor labels leak into the Portuguese catalog.
+	for _, english := range []string{`"label":"Background"`, `"label":"Skin tone"`, `"label":"Headgear"`, `"label":"Accent"`} {
+		if strings.Contains(body, english) {
+			t.Errorf("localized account page leaks English label %q", english)
+		}
+	}
+}
+
 func TestWebAccountPageMessages(t *testing.T) {
 	rig := newTestRig(t)
 	loginRec := performGoogleLogin(t, rig, "/")
@@ -524,6 +630,20 @@ func TestWebStaticAssets(t *testing.T) {
 	} {
 		if !strings.Contains(css, fragment) {
 			t.Errorf("style.css is missing %q", fragment)
+		}
+	}
+	// The redesign primitives: segmented controls, circular color
+	// swatches, a sticky avatar preview pane, and monospace account IDs.
+	for _, fragment := range []string{
+		"ui-monospace, SFMono-Regular, Menlo, monospace",
+		".segmented",
+		".segment",
+		".part-swatch",
+		"position: sticky",
+		".avatar-layout",
+	} {
+		if !strings.Contains(css, fragment) {
+			t.Errorf("style.css is missing redesign fragment %q", fragment)
 		}
 	}
 }

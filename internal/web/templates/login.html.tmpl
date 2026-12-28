@@ -30,21 +30,21 @@
 			<ul class="providers">
 				{{if .GoogleEnabled}}
 				<li>
-					<a class="button" href="{{.GoogleLoginURL}}">{{.Bundle.T "login.continue_google"}}</a>
+					<a class="button primary provider-button" href="{{.GoogleLoginURL}}">{{.Bundle.T "login.continue_google"}}</a>
 				</li>
 				{{else}}
 				<li>
-					<span class="button" aria-disabled="true">{{.Bundle.T "login.continue_google"}}</span>
+					<span class="button primary provider-button" aria-disabled="true">{{.Bundle.T "login.continue_google"}}</span>
 					<span class="muted">({{.Bundle.T "common.not_configured"}})</span>
 				</li>
 				{{end}}
 				{{if .DiscordEnabled}}
 				<li>
-					<a class="button" href="{{.DiscordLoginURL}}">{{.Bundle.T "login.continue_discord"}}</a>
+					<a class="button primary provider-button" href="{{.DiscordLoginURL}}">{{.Bundle.T "login.continue_discord"}}</a>
 				</li>
 				{{else}}
 				<li>
-					<span class="button" aria-disabled="true">{{.Bundle.T "login.continue_discord"}}</span>
+					<span class="button primary provider-button" aria-disabled="true">{{.Bundle.T "login.continue_discord"}}</span>
 					<span class="muted">({{.Bundle.T "common.not_configured"}})</span>
 				</li>
 				{{end}}

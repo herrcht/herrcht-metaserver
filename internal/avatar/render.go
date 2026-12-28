@@ -9,7 +9,6 @@ import (
 // fixed literals; no runtime value ever reaches the markup.
 const (
 	inkColor     = "#1F2937" // eyes, mouths, outlines
-	headFill     = "#FFF7ED" // warm-white head base
 	headStroke   = "#0F172A" // head outline (drawn at low opacity)
 	blushOpacity = "0.45"
 	patternID    = "p" // per-document pattern ID (SVGs are standalone)
@@ -25,6 +24,20 @@ var accentColors = map[string]string{
 	"lime":   "#A3E635",
 	"rose":   "#FB7185",
 	"slate":  "#94A3B8",
+}
+
+// skinColors maps skin tone part IDs to their fixed head fill color. The
+// palette spans eight diverse neutral tones so every avatar reads clearly
+// on every background.
+var skinColors = map[string]string{
+	"porcelain": "#F7DDC9",
+	"sand":      "#EBC3A3",
+	"honey":     "#DFA879",
+	"bronze":    "#C98F5E",
+	"umber":     "#AD6F44",
+	"chestnut":  "#8A5634",
+	"cocoa":     "#68402A",
+	"espresso":  "#4A2C1E",
 }
 
 // backgroundLayers maps background part IDs to the full-bleed layers drawn
@@ -134,6 +147,14 @@ func Render(cfg Config) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	skinID := cfg.Skin
+	if skinID == "" {
+		skinID = Default().Skin
+	}
+	skin, err := skinColor(skinID)
+	if err != nil {
+		return nil, err
+	}
 	bg := backgrounds[cfg.Background]
 
 	var b strings.Builder
@@ -153,7 +174,7 @@ func Render(cfg Config) ([]byte, error) {
 	}
 	// Head base.
 	b.WriteString(`<g fill="`)
-	b.WriteString(headFill)
+	b.WriteString(skin)
 	b.WriteString(`" stroke="`)
 	b.WriteString(headStroke)
 	b.WriteString(`" stroke-opacity="0.25" stroke-width="1.5">`)
@@ -185,6 +206,15 @@ func accentColor(id string) (string, error) {
 	color, ok := accentColors[id]
 	if !ok {
 		return "", fmt.Errorf("avatar: unknown accent part %q", id)
+	}
+	return color, nil
+}
+
+// skinColor resolves a skin tone part ID to its fixed palette color.
+func skinColor(id string) (string, error) {
+	color, ok := skinColors[id]
+	if !ok {
+		return "", fmt.Errorf("avatar: unknown skin part %q", id)
 	}
 	return color, nil
 }

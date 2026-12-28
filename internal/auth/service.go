@@ -741,6 +741,8 @@ type ProfileView struct {
 	ThemePreference string
 	Language        string
 	LinkedProviders []string
+	Roles           []string
+	UpdatedAt       time.Time
 }
 
 // Profile loads the current profile of an account.
@@ -753,7 +755,11 @@ func (s *Service) Profile(ctx context.Context, userID int64) (*ProfileView, erro
 	if err != nil {
 		return nil, fmt.Errorf("%w: list identities: %v", ErrInternal, err)
 	}
-	return buildProfileView(user, identities), nil
+	roles, err := s.permissions.ListUserRoles(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: list user roles: %v", ErrInternal, err)
+	}
+	return buildProfileView(user, identities, roles), nil
 }
 
 // AccountUpdate is the complete editable profile applied by UpdateAccount.
@@ -801,7 +807,11 @@ func (s *Service) UpdateAccount(ctx context.Context, userID int64, update Accoun
 	if err != nil {
 		return nil, fmt.Errorf("%w: list identities: %v", ErrInternal, err)
 	}
-	return buildProfileView(user, identities), nil
+	roles, err := s.permissions.ListUserRoles(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: list user roles: %v", ErrInternal, err)
+	}
+	return buildProfileView(user, identities, roles), nil
 }
 
 // DeleteAccount removes the account; the database cascades remove its
@@ -893,7 +903,7 @@ func (s *Service) UserAvatarConfig(ctx context.Context, userID int64) (avatar.Co
 
 // buildProfileView assembles the caller-facing profile, decoding the stored
 // avatar configuration (a corrupt value degrades to the default).
-func buildProfileView(user *domain.User, identities []domain.UserIdentity) *ProfileView {
+func buildProfileView(user *domain.User, identities []domain.UserIdentity, roles []domain.UserRole) *ProfileView {
 	cfg, err := avatar.ParseJSON([]byte(user.AvatarConfig))
 	if err != nil {
 		cfg = avatar.Default()
@@ -902,6 +912,10 @@ func buildProfileView(user *domain.User, identities []domain.UserIdentity) *Prof
 	for _, identity := range identities {
 		providers = append(providers, identity.Provider)
 	}
+	roleCodes := make([]string, 0, len(roles))
+	for _, role := range roles {
+		roleCodes = append(roleCodes, role.RoleCode)
+	}
 	return &ProfileView{
 		UserID:          user.ID,
 		DisplayName:     user.DisplayName,
@@ -909,6 +923,8 @@ func buildProfileView(user *domain.User, identities []domain.UserIdentity) *Prof
 		ThemePreference: user.ThemePreference,
 		Language:        user.PreferredLanguage,
 		LinkedProviders: providers,
+		Roles:           roleCodes,
+		UpdatedAt:       user.UpdatedAt,
 	}
 }
 

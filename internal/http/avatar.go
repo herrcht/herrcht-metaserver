@@ -23,14 +23,15 @@ const (
 )
 
 // avatarPreviewHandler renders an avatar from validated query parameters
-// (background, head, eyes, mouth, headgear, accent). Unknown or missing
-// parts are rejected with 400; the response carries a strict CSP so the
-// SVG can never script or exfiltrate anything.
+// (background, head, eyes, mouth, headgear, accent, and optional skin for
+// legacy URLs). Unknown or missing parts are rejected with 400; the
+// response carries a strict CSP so the SVG can never script or exfiltrate
+// anything.
 func avatarPreviewHandler(w http.ResponseWriter, r *http.Request) {
 	cfg, err := avatar.FromQuery(r.URL.Query())
 	if err != nil {
 		WriteProblem(w, http.StatusBadRequest, "Invalid Avatar Configuration",
-			"Provide every avatar parameter (background, head, eyes, mouth, headgear, accent) with catalog part IDs.")
+			"Provide every avatar parameter (background, head, eyes, mouth, headgear, accent) with catalog part IDs; skin is optional and defaults to sand.")
 		return
 	}
 	writeAvatarSVG(w, cfg, avatarPreviewCacheControl)
