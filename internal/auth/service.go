@@ -12,6 +12,7 @@ import (
 
 	"github.com/herrcht/herrcht-metaserver/internal/avatar"
 	"github.com/herrcht/herrcht-metaserver/internal/domain"
+	"github.com/herrcht/herrcht-metaserver/internal/i18n"
 )
 
 // AccountStore persists internal accounts and their external provider
@@ -20,7 +21,7 @@ import (
 type AccountStore interface {
 	CreateUserWithIdentity(ctx context.Context, provider, providerUserID, displayName, avatarConfig string) (*domain.User, bool, error)
 	GetUserByID(ctx context.Context, id int64) (*domain.User, error)
-	UpdateUserProfile(ctx context.Context, id int64, displayName, avatarConfig string) (*domain.User, error)
+	UpdateUserProfile(ctx context.Context, id int64, profile domain.UserProfile) (*domain.User, error)
 	DeleteUser(ctx context.Context, id int64) error
 	FindIdentity(ctx context.Context, provider, providerUserID string) (*domain.UserIdentity, error)
 	FindUserIdentity(ctx context.Context, userID int64, provider string) (*domain.UserIdentity, error)
@@ -652,11 +653,14 @@ func (s *Service) Logout(ctx context.Context, r *http.Request) ([]*http.Cookie, 
 }
 
 // ProfileView is the caller-facing account profile: the editable display
-// name, the validated avatar configuration, and the linked providers.
+// name, the validated avatar configuration, the UI preferences, and the
+// linked providers.
 type ProfileView struct {
 	UserID          int64
 	DisplayName     string
 	AvatarConfig    avatar.Config
+	ThemePreference string
+	Language        string
 	LinkedProviders []string
 }
 
@@ -673,21 +677,44 @@ func (s *Service) Profile(ctx context.Context, userID int64) (*ProfileView, erro
 	return buildProfileView(user, identities), nil
 }
 
-// UpdateProfile validates and persists the editable profile fields, then
-// returns the refreshed profile.
-func (s *Service) UpdateProfile(ctx context.Context, userID int64, displayName string, avatarCfg avatar.Config) (*ProfileView, error) {
-	name, err := domain.ValidateDisplayName(displayName)
+// AccountUpdate is the complete editable profile applied by UpdateAccount.
+// The caller merges omitted fields with the account's current values; all
+// fields are validated here against their catalogs.
+type AccountUpdate struct {
+	DisplayName     string
+	AvatarConfig    avatar.Config
+	ThemePreference string
+	Language        string
+}
+
+// UpdateAccount validates and persists the editable profile fields (in a
+// single atomic UPDATE), then returns the refreshed profile.
+func (s *Service) UpdateAccount(ctx context.Context, userID int64, update AccountUpdate) (*ProfileView, error) {
+	name, err := domain.ValidateDisplayName(update.DisplayName)
 	if err != nil {
 		return nil, err
 	}
-	if err := avatar.Validate(avatarCfg); err != nil {
+	if err := avatar.Validate(update.AvatarConfig); err != nil {
 		return nil, err
 	}
-	encoded, err := avatar.MarshalJSONString(avatarCfg)
+	if err := domain.ValidateThemePreference(update.ThemePreference); err != nil {
+		return nil, err
+	}
+	// Languages are extensible: the i18n registry is the single source of
+	// truth for the allowed set.
+	if !i18n.Exists(update.Language) {
+		return nil, domain.ErrInvalidLanguage
+	}
+	encoded, err := avatar.MarshalJSONString(update.AvatarConfig)
 	if err != nil {
 		return nil, fmt.Errorf("%w: encode avatar: %v", ErrInternal, err)
 	}
-	user, err := s.accounts.UpdateUserProfile(ctx, userID, name, encoded)
+	user, err := s.accounts.UpdateUserProfile(ctx, userID, domain.UserProfile{
+		DisplayName:       name,
+		AvatarConfig:      encoded,
+		ThemePreference:   update.ThemePreference,
+		PreferredLanguage: update.Language,
+	})
 	if err != nil {
 		return nil, mapStoreError(err)
 	}
@@ -800,6 +827,8 @@ func buildProfileView(user *domain.User, identities []domain.UserIdentity) *Prof
 		UserID:          user.ID,
 		DisplayName:     user.DisplayName,
 		AvatarConfig:    cfg,
+		ThemePreference: user.ThemePreference,
+		Language:        user.PreferredLanguage,
 		LinkedProviders: providers,
 	}
 }

@@ -57,6 +57,7 @@ func NewRouter(cfg config.Config, logger *slog.Logger, pinger Pinger, authSvc *a
 		Service:        authSvc,
 		GoogleEnabled:  authSvc != nil && authSvc.Enabled(domain.ProviderGoogle),
 		DiscordEnabled: authSvc != nil && authSvc.Enabled(domain.ProviderDiscord),
+		CookieSecure:   cfg.CookieSecure,
 	}).Register(mux)
 
 	// RFC 9457 fallback for unknown routes.

@@ -38,7 +38,40 @@ var (
 	// ErrTokenInvalid indicates an unknown, revoked, or expired refresh
 	// token.
 	ErrTokenInvalid = errors.New("domain: refresh token invalid")
+	// ErrInvalidTheme indicates a theme preference outside the fixed
+	// light/dark/system catalog.
+	ErrInvalidTheme = errors.New("domain: invalid theme preference")
+	// ErrInvalidLanguage indicates a language without a registered i18n
+	// catalog.
+	ErrInvalidLanguage = errors.New("domain: invalid language")
 )
+
+// Supported UI theme modes. The set is fixed (enforced by the database
+// CHECK constraint), unlike languages which are extensible.
+const (
+	ThemeLight  = "light"
+	ThemeDark   = "dark"
+	ThemeSystem = "system"
+)
+
+// DefaultThemePreference and DefaultLanguage are the preference values
+// assigned to new accounts and backfilled onto legacy rows.
+const (
+	DefaultThemePreference = ThemeSystem
+	DefaultLanguage        = "en"
+)
+
+// ValidateThemePreference checks a theme preference against the fixed
+// light/dark/system catalog. The offending value is deliberately not
+// echoed: preferences are caller-controlled input.
+func ValidateThemePreference(theme string) error {
+	switch theme {
+	case ThemeLight, ThemeDark, ThemeSystem:
+		return nil
+	default:
+		return ErrInvalidTheme
+	}
+}
 
 // User is an internal account scoped strictly to the catalog. It holds no
 // authority over any game server account. External provider identities are
@@ -47,11 +80,22 @@ var (
 // combinatorial avatar parts (strictly validated against the avatar
 // catalog — never an external URL or upload).
 type User struct {
-	ID           int64
-	DisplayName  string
-	AvatarConfig string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID                int64
+	DisplayName       string
+	AvatarConfig      string
+	ThemePreference   string
+	PreferredLanguage string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+// UserProfile is the full editable profile of an account. It is applied
+// as a single UPDATE so profile changes stay atomic.
+type UserProfile struct {
+	DisplayName       string
+	AvatarConfig      string
+	ThemePreference   string
+	PreferredLanguage string
 }
 
 // UserIdentity links one external provider identity (Google or Discord) to

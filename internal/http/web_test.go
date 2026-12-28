@@ -353,3 +353,177 @@ func TestWebAccountPageMessages(t *testing.T) {
 		})
 	}
 }
+
+// --- Preferences SSR (theme + language) ---
+
+func TestWebSSRLanguageFromCookie(t *testing.T) {
+	rig := newTestRig(t)
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(&http.Cookie{Name: "metaserver_lang", Value: "pt"})
+	rec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `<html lang="pt"`) {
+		t.Errorf("home page is missing the pt lang attribute: %.200s", body)
+	}
+	// Translated strings (the unauthenticated home blurb in Portuguese).
+	if !strings.Contains(body, "catálogo público") {
+		t.Errorf("home page is not localized to pt")
+	}
+	if strings.Contains(body, "public catalog") {
+		t.Errorf("home page still contains the English string")
+	}
+}
+
+func TestWebSSRLanguageFromQueryAndAcceptLanguage(t *testing.T) {
+	rig := newTestRig(t)
+
+	// An explicit ?lang= query parameter localizes the page and persists
+	// the preference cookie for subsequent SSR renders.
+	req := httptest.NewRequest(http.MethodGet, "/?lang=pt", nil)
+	rec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if !strings.Contains(rec.Body.String(), `<html lang="pt"`) {
+		t.Errorf("?lang=pt did not localize the page")
+	}
+	var langCookie *http.Cookie
+	for _, cookie := range rec.Result().Cookies() {
+		if cookie.Name == "metaserver_lang" {
+			langCookie = cookie
+		}
+	}
+	if langCookie == nil || langCookie.Value != "pt" {
+		t.Errorf("?lang=pt did not persist the preference cookie: %+v", langCookie)
+	}
+	if langCookie.HttpOnly {
+		t.Errorf("preference cookie must be readable by the UI")
+	}
+
+	// The Accept-Language header is used when no cookie or query exists.
+	req = httptest.NewRequest(http.MethodGet, "/login", nil)
+	req.Header.Set("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.8")
+	rec = httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), `<html lang="pt"`) {
+		t.Errorf("Accept-Language pt-BR did not localize the login page")
+	}
+
+	// Unregistered values are ignored and fall back to English.
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(&http.Cookie{Name: "metaserver_lang", Value: "fr"})
+	rec = httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), `<html lang="en"`) {
+		t.Errorf("unregistered language cookie did not fall back to en")
+	}
+}
+
+func TestWebSSRThemeFromCookie(t *testing.T) {
+	rig := newTestRig(t)
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(&http.Cookie{Name: "metaserver_theme", Value: "dark"})
+	rec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+
+	if !strings.Contains(rec.Body.String(), `<html lang="en" data-theme="dark"`) {
+		t.Errorf("theme cookie did not render data-theme=dark: %.200s", rec.Body.String())
+	}
+
+	// Invalid theme values are ignored; the default (system) applies.
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(&http.Cookie{Name: "metaserver_theme", Value: "neon"})
+	rec = httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), `data-theme="system"`) {
+		t.Errorf("invalid theme cookie did not fall back to system")
+	}
+}
+
+func TestWebSSRDatabasePreferencesWinForAuthenticatedUsers(t *testing.T) {
+	rig := newTestRig(t)
+
+	// Store dark/pt preferences on the account.
+	cookies, csrf := loggedIn(t, rig)
+	doJSON(t, rig, http.MethodPatch, "/api/v1/account", cookies, csrf,
+		map[string]any{"theme_preference": "dark", "preferred_language": "pt"}, nil)
+
+	// Even with conflicting cookies, the database preferences win.
+	req := httptest.NewRequest(http.MethodGet, "/account", nil)
+	req.AddCookie(&http.Cookie{Name: "metaserver_lang", Value: "en"})
+	req.AddCookie(&http.Cookie{Name: "metaserver_theme", Value: "light"})
+	for _, cookie := range cookies {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `<html lang="pt" data-theme="dark"`) {
+		t.Errorf("database preferences did not win over cookies: %.200s", body)
+	}
+	// Authenticated pages must not run the anonymous FOUC override
+	// (the DB theme is authoritative).
+	if strings.Contains(body, "localStorage.getItem('metaserver_theme')") {
+		t.Errorf("authenticated page renders the anonymous localStorage theme override")
+	}
+}
+
+func TestWebStaticAssets(t *testing.T) {
+	rig := newTestRig(t)
+
+	for path, contentType := range map[string]string{
+		"/static/style.css": "text/css",
+		"/static/app.js":    "text/javascript",
+	} {
+		rec := httptest.NewRecorder()
+		rig.handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s = %d, want %d", path, rec.Code, http.StatusOK)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, contentType) {
+			t.Errorf("GET %s Content-Type = %q, want %q", path, ct, contentType)
+		}
+		if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "public") {
+			t.Errorf("GET %s Cache-Control = %q, want a public policy", path, cc)
+		}
+	}
+
+	// The stylesheet carries the exact breakpoint specification and the
+	// theme token structure.
+	rec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/static/style.css", nil))
+	css := rec.Body.String()
+	for _, fragment := range []string{
+		"@media (max-width: 575.98px)",
+		"@media (min-width: 576px) and (max-width: 767.98px)",
+		"@media (min-width: 768px) and (max-width: 991.98px)",
+		"@media (min-width: 992px) and (max-width: 1199.98px)",
+		"@media (min-width: 1200px)",
+		"@media (prefers-color-scheme: dark)",
+		`[data-theme="dark"]`,
+		"--bg:",
+		"--surface:",
+		"--text:",
+		"--muted:",
+		"--border:",
+		"--primary:",
+		"--error:",
+		"--success:",
+	} {
+		if !strings.Contains(css, fragment) {
+			t.Errorf("style.css is missing %q", fragment)
+		}
+	}
+}

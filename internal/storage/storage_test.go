@@ -59,6 +59,7 @@ func TestUsersSchemaMinimal(t *testing.T) {
 	columns := userColumns(t, db)
 	wantColumns := map[string]bool{
 		"id": true, "display_name": true, "avatar_config": true,
+		"theme_preference": true, "preferred_language": true,
 		"created_at": true, "updated_at": true,
 	}
 	for name := range columns {
@@ -126,8 +127,8 @@ func TestMigrateFromLegacySchema(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `DROP TABLE users`); err != nil {
 		t.Fatalf("drop users: %v", err)
 	}
-	// Versions 2 and 3 must be replayed: the database is rewound to the
-	// pre-002 state.
+	// Versions 2, 3, and 4 must be replayed: the database is rewound to
+	// the pre-002 state.
 	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version >= 2`); err != nil {
 		t.Fatalf("delete migration records: %v", err)
 	}
@@ -231,10 +232,10 @@ func TestMigrateFromLegacySchema(t *testing.T) {
 }
 
 func TestMigrateFromStatelessAuthSchema(t *testing.T) {
-	// Simulate a database created before migration 003: the stateless-auth
-	// users table (provider, provider_user_id, display_name, avatar_url),
-	// no user_identities/refresh_tokens tables, and version 2 recorded in
-	// schema_migrations.
+	// Simulate a database created before migrations 003 and 004: the
+	// stateless-auth users table (provider, provider_user_id,
+	// display_name, avatar_url), no user_identities/refresh_tokens tables,
+	// and only version 2 recorded in schema_migrations.
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -247,8 +248,11 @@ func TestMigrateFromStatelessAuthSchema(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `DROP TABLE users`); err != nil {
 		t.Fatalf("drop users: %v", err)
 	}
-	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version = 3`); err != nil {
-		t.Fatalf("delete migration 3 record: %v", err)
+	// Versions 3 and 4 must be replayed: the database is rewound to the
+	// post-002 state (version 2 stays recorded because the recreated users
+	// table already has its shape).
+	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version >= 3`); err != nil {
+		t.Fatalf("delete migration records: %v", err)
 	}
 	legacy := `
 		CREATE TABLE users (
@@ -283,9 +287,9 @@ func TestMigrateFromStatelessAuthSchema(t *testing.T) {
 	if count != 2 {
 		t.Fatalf("users = %d, want 2", count)
 	}
-	var displayName, avatarConfig string
-	if err := db.QueryRow(`SELECT display_name, avatar_config FROM users WHERE id = 2`).
-		Scan(&displayName, &avatarConfig); err != nil {
+	var displayName, avatarConfig, theme, language string
+	if err := db.QueryRow(`SELECT display_name, avatar_config, theme_preference, preferred_language FROM users WHERE id = 2`).
+		Scan(&displayName, &avatarConfig, &theme, &language); err != nil {
 		t.Fatalf("query legacy user 2: %v", err)
 	}
 	if displayName != "Explorer" {
@@ -293,6 +297,10 @@ func TestMigrateFromStatelessAuthSchema(t *testing.T) {
 	}
 	if avatarConfig != `{"background":"aurora","head":"circle","eyes":"happy","mouth":"smile","headgear":"none","accent":"teal"}` {
 		t.Errorf("avatar_config = %q, want the default catalog configuration", avatarConfig)
+	}
+	// Migration 004 backfills the preference defaults onto migrated rows.
+	if theme != "system" || language != "en" {
+		t.Errorf("migrated preferences = (%q, %q), want (system, en)", theme, language)
 	}
 	// The provider columns are gone from users.
 	if userColumns(t, db)["provider"] || userColumns(t, db)["avatar_url"] {
@@ -328,8 +336,49 @@ func TestMigrateIsIdempotent(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
-	if count != 3 {
-		t.Errorf("schema_migrations rows after repeated Migrate() = %d, want 3 (one per migration)", count)
+	if count != 4 {
+		t.Errorf("schema_migrations rows after repeated Migrate() = %d, want 4 (one per migration)", count)
+	}
+}
+
+func TestUserPreferenceColumns(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+
+	// Migration 004 adds the preference columns with defaults.
+	columns := userColumns(t, db)
+	if !columns["theme_preference"] || !columns["preferred_language"] {
+		t.Fatalf("users table is missing preference columns: %v", columns)
+	}
+
+	// A user inserted without preferences gets the defaults, and existing
+	// rows are backfilled by the column defaults.
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO users (display_name, avatar_config) VALUES ('Prefs', '{}')`); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	var theme, language string
+	if err := db.QueryRow(`SELECT theme_preference, preferred_language FROM users WHERE id = 1`).
+		Scan(&theme, &language); err != nil {
+		t.Fatalf("query preferences: %v", err)
+	}
+	if theme != "system" {
+		t.Errorf("theme_preference = %q, want the %q default", theme, "system")
+	}
+	if language != "en" {
+		t.Errorf("preferred_language = %q, want the %q default", language, "en")
+	}
+
+	// The theme CHECK constraint rejects unknown modes.
+	if _, err := db.ExecContext(ctx,
+		`UPDATE users SET theme_preference = 'neon' WHERE id = 1`); err == nil {
+		t.Errorf("invalid theme_preference update succeeded, want CHECK violation")
+	}
+	// Languages are NOT constrained in SQL: the i18n registry is
+	// extensible and validates at the application layer.
+	if _, err := db.ExecContext(ctx,
+		`UPDATE users SET preferred_language = 'pt' WHERE id = 1`); err != nil {
+		t.Errorf("preferred_language update to pt: %v", err)
 	}
 }
 
