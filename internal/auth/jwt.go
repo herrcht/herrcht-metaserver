@@ -17,7 +17,8 @@ import (
 )
 
 // idTokenClaims is the subset of Google OIDC id_token claims required by
-// the login and session-validation flows.
+// the login flow. The email address and picture claims are deliberately
+// absent: neither is stored, returned, or logged.
 type idTokenClaims struct {
 	Iss           string  `json:"iss"`
 	Aud           any     `json:"aud"` // string or []string
@@ -25,10 +26,8 @@ type idTokenClaims struct {
 	Exp           float64 `json:"exp"`
 	Iat           float64 `json:"iat"`
 	Nonce         string  `json:"nonce"`
-	Email         string  `json:"email"`
 	EmailVerified *bool   `json:"email_verified"`
 	Name          string  `json:"name"`
-	Picture       string  `json:"picture"`
 }
 
 // jwtHeader is the decoded JOSE header of an id_token.

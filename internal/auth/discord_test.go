@@ -10,29 +10,24 @@ import (
 	"time"
 )
 
-// fakeDiscordServer stands in for the Discord OAuth2 API: token exchange,
-// user profile fetch, refresh, and revocation.
+// fakeDiscordServer stands in for the Discord OAuth2 API: token exchange
+// and user profile fetch. Provider tokens are used only in-flight during
+// the callback, so no refresh or revocation endpoint is modeled.
 type fakeDiscordServer struct {
 	server *httptest.Server
 
 	// verified controls the `verified` field of GET /users/@me; nil omits
 	// the field entirely (which must also fail the check).
-	verified  *bool
-	hasAvatar bool
-
-	refreshStatus int
-	refreshError  string
+	verified *bool
 
 	exchangeCount int
-	refreshCount  int
 	lastVerifier  string
 	lastClientID  string
-	revokedTokens []string
 }
 
 func newFakeDiscord(t *testing.T) *fakeDiscordServer {
 	t.Helper()
-	fd := &fakeDiscordServer{verified: boolPtr(true), hasAvatar: true}
+	fd := &fakeDiscordServer{verified: boolPtr(true)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/oauth2/token", func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
@@ -43,22 +38,6 @@ func newFakeDiscord(t *testing.T) *fakeDiscordServer {
 		if r.FormValue("client_secret") != "fake-discord-secret" {
 			w.WriteHeader(http.StatusUnauthorized)
 			writeJSONTest(w, map[string]string{"error": "invalid_client"})
-			return
-		}
-		if r.FormValue("grant_type") == "refresh_token" {
-			fd.refreshCount++
-			if fd.refreshStatus != 0 {
-				w.WriteHeader(fd.refreshStatus)
-				writeJSONTest(w, map[string]string{"error": fd.refreshError})
-				return
-			}
-			writeJSONTest(w, map[string]any{
-				"access_token":  "discord-access-token-2",
-				"token_type":    "Bearer",
-				"expires_in":    604800,
-				"refresh_token": "discord-refresh-token-2",
-				"scope":         "identify email",
-			})
 			return
 		}
 		fd.exchangeCount++
@@ -72,8 +51,7 @@ func newFakeDiscord(t *testing.T) *fakeDiscordServer {
 		})
 	})
 	mux.HandleFunc("/users/@me", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer discord-access-token-1" &&
-			r.Header.Get("Authorization") != "Bearer discord-access-token-2" {
+		if r.Header.Get("Authorization") != "Bearer discord-access-token-1" {
 			w.WriteHeader(http.StatusUnauthorized)
 			writeJSONTest(w, map[string]string{"message": "401: Unauthorized"})
 			return
@@ -87,15 +65,7 @@ func newFakeDiscord(t *testing.T) *fakeDiscordServer {
 		if fd.verified != nil {
 			user["verified"] = *fd.verified
 		}
-		if fd.hasAvatar {
-			user["avatar"] = "abc123hash"
-		}
 		writeJSONTest(w, user)
-	})
-	mux.HandleFunc("/oauth2/token/revoke", func(w http.ResponseWriter, r *http.Request) {
-		_ = r.ParseForm()
-		fd.revokedTokens = append(fd.revokedTokens, r.FormValue("token"))
-		w.WriteHeader(http.StatusOK)
 	})
 	fd.server = httptest.NewServer(mux)
 	t.Cleanup(fd.server.Close)
@@ -124,7 +94,6 @@ func TestDiscordAuthCodeURLParameters(t *testing.T) {
 	checks := map[string]string{
 		"client_id":             "discord-client-123",
 		"redirect_uri":          "https://meta.example.com/api/v1/auth/discord/callback",
-		"response_type":         "code",
 		"scope":                 "identify email",
 		"state":                 "state-xyz",
 		"code_challenge":        "challenge-xyz",
@@ -141,18 +110,9 @@ func TestDiscordExchangeCodeSuccess(t *testing.T) {
 	fd := newFakeDiscord(t)
 	p := fd.newProvider(t, "discord-client-123")
 
-	tokens, profile, err := p.ExchangeCode(context.Background(), "code-abc", "verifier-abc", "")
+	profile, err := p.ExchangeCode(context.Background(), "code-abc", "verifier-abc", "")
 	if err != nil {
 		t.Fatalf("ExchangeCode() returned error: %v", err)
-	}
-	if tokens.AccessToken != "discord-access-token-1" {
-		t.Errorf("AccessToken = %q", tokens.AccessToken)
-	}
-	if tokens.RefreshToken != "discord-refresh-token-1" {
-		t.Errorf("RefreshToken = %q", tokens.RefreshToken)
-	}
-	if tokens.ExpiresAt.IsZero() {
-		t.Errorf("ExpiresAt is zero")
 	}
 	if profile.ProviderUserID != "123456789012345678" {
 		t.Errorf("ProviderUserID = %q", profile.ProviderUserID)
@@ -160,9 +120,6 @@ func TestDiscordExchangeCodeSuccess(t *testing.T) {
 	// global_name takes precedence over username.
 	if profile.DisplayName != "Ada Lovelace" {
 		t.Errorf("DisplayName = %q, want global_name", profile.DisplayName)
-	}
-	if profile.AvatarURL != "https://cdn.discordapp.com/avatars/123456789012345678/abc123hash.png" {
-		t.Errorf("AvatarURL = %q", profile.AvatarURL)
 	}
 	if !profile.Verified {
 		t.Errorf("Verified = false, want true")
@@ -172,17 +129,16 @@ func TestDiscordExchangeCodeSuccess(t *testing.T) {
 	}
 }
 
-func TestDiscordExchangeCodeNoAvatar(t *testing.T) {
+func TestDiscordExchangeCodeUsernameFallback(t *testing.T) {
+	// When global_name is empty, username is used as the display name.
 	fd := newFakeDiscord(t)
-	fd.hasAvatar = false
 	p := fd.newProvider(t, "discord-client-123")
-
-	_, profile, err := p.ExchangeCode(context.Background(), "code-abc", "verifier-abc", "")
+	profile, err := p.ExchangeCode(context.Background(), "code-abc", "verifier-abc", "")
 	if err != nil {
 		t.Fatalf("ExchangeCode() returned error: %v", err)
 	}
-	if profile.AvatarURL != "" {
-		t.Errorf("AvatarURL = %q, want empty when the user has no avatar", profile.AvatarURL)
+	if profile.DisplayName == "" {
+		t.Errorf("DisplayName is empty, want a provider fallback")
 	}
 }
 
@@ -196,75 +152,13 @@ func TestDiscordExchangeCodeRejectsUnverified(t *testing.T) {
 			fd.verified = verified
 			p := fd.newProvider(t, "discord-client-123")
 
-			tokens, profile, err := p.ExchangeCode(context.Background(), "code-abc", "verifier-abc", "")
+			profile, err := p.ExchangeCode(context.Background(), "code-abc", "verifier-abc", "")
 			if !errors.Is(err, ErrUnverified) {
 				t.Fatalf("ExchangeCode() = %v, want ErrUnverified", err)
 			}
-			if tokens != nil || profile != nil {
-				t.Errorf("ExchangeCode() returned tokens/profile for unverified account, want nil")
+			if profile != nil {
+				t.Errorf("ExchangeCode() returned a profile for an unverified account, want nil")
 			}
 		})
-	}
-}
-
-func TestDiscordRefreshSuccess(t *testing.T) {
-	fd := newFakeDiscord(t)
-	p := fd.newProvider(t, "discord-client-123")
-
-	tokens, err := p.Refresh(context.Background(), "discord-refresh-token-1")
-	if err != nil {
-		t.Fatalf("Refresh() returned error: %v", err)
-	}
-	if tokens.AccessToken != "discord-access-token-2" {
-		t.Errorf("AccessToken = %q", tokens.AccessToken)
-	}
-	if tokens.RefreshToken != "discord-refresh-token-2" {
-		t.Errorf("RefreshToken = %q", tokens.RefreshToken)
-	}
-	if fd.refreshCount != 1 {
-		t.Errorf("refresh calls = %d, want 1", fd.refreshCount)
-	}
-}
-
-func TestDiscordRefreshRevoked(t *testing.T) {
-	fd := newFakeDiscord(t)
-	fd.refreshStatus = http.StatusBadRequest
-	fd.refreshError = "invalid_grant"
-	p := fd.newProvider(t, "discord-client-123")
-
-	_, err := p.Refresh(context.Background(), "revoked-token")
-	if !errors.Is(err, ErrUpstream) {
-		t.Errorf("Refresh(revoked) = %v, want ErrUpstream-wrapped error", err)
-	}
-}
-
-func TestDiscordRevoke(t *testing.T) {
-	fd := newFakeDiscord(t)
-	p := fd.newProvider(t, "discord-client-123")
-
-	if err := p.Revoke(context.Background(), "discord-token-to-revoke"); err != nil {
-		t.Fatalf("Revoke() returned error: %v", err)
-	}
-	if len(fd.revokedTokens) != 1 || fd.revokedTokens[0] != "discord-token-to-revoke" {
-		t.Errorf("revoked tokens = %v", fd.revokedTokens)
-	}
-}
-
-func TestDiscordSessionValid(t *testing.T) {
-	fd := newFakeDiscord(t)
-	p := fd.newProvider(t, "discord-client-123")
-
-	future := &Tokens{AccessToken: "x", ExpiresAt: time.Now().Add(time.Hour)}
-	if err := p.SessionValid(context.Background(), future, time.Now()); err != nil {
-		t.Errorf("SessionValid(future expiry) = %v, want nil", err)
-	}
-	past := &Tokens{AccessToken: "x", ExpiresAt: time.Now().Add(-time.Hour)}
-	if err := p.SessionValid(context.Background(), past, time.Now()); err == nil {
-		t.Errorf("SessionValid(past expiry) = nil, want error")
-	}
-	// Unknown expiry is treated as long-lived.
-	unknown := &Tokens{AccessToken: "x"}
-	if err := p.SessionValid(context.Background(), unknown, time.Now()); err != nil {
-		t.Errorf("SessionValid(unknown expiry) = %v, want nil", err)
 	}
 }

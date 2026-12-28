@@ -55,9 +55,11 @@ func run(logger *slog.Logger) error {
 	defer db.Close()
 	logger.Info("database_connected", "driver", db.Driver())
 
-	// Stateless OIDC/OAuth2 authentication: sessions live exclusively in
-	// encrypted HTTP-only cookies; only the minimal user profile is
-	// persisted.
+	// Internal-account authentication: OIDC providers prove an external
+	// identity once during the callback; the session is then carried by a
+	// short-lived HS256 access JWT and an opaque rotating refresh token
+	// stored hashed in the database. Provider tokens are never persisted.
+	accounts := storage.NewAccountRepository(db)
 	authSvc, err := auth.NewService(auth.Config{
 		GoogleClientID:      cfg.OIDCGoogleClientID,
 		GoogleClientSecret:  cfg.OIDCGoogleClientSecret,
@@ -67,8 +69,7 @@ func run(logger *slog.Logger) error {
 		CookieSecret:        cfg.AuthCookieSecret,
 		CookieSecure:        cfg.CookieSecure,
 		CookieSameSite:      cfg.CookieSameSite,
-		RefreshInterval:     cfg.AuthRefreshInterval,
-	}, storage.NewUserRepository(db), logger)
+	}, accounts, accounts, logger)
 	if err != nil {
 		return err
 	}

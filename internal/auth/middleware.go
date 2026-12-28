@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -32,19 +33,23 @@ func UserFromContext(ctx context.Context) (*Session, bool) {
 	return session, ok
 }
 
-// RequireUser authenticates the request via the encrypted session cookie,
-// refreshing and rotating tokens as needed. Unauthenticated requests
-// receive an RFC 9457 401 problem document — or a 302 redirect to /login
-// for browser navigations (Accept: text/html) — and any stale auth cookies
-// are cleared.
+// RequireUser authenticates the request via the internal credentials
+// (access JWT, rotating refresh token), transparently rotating the token
+// pair when the access JWT has expired. Accounts deleted since token
+// issuance are rejected immediately. Unauthenticated requests receive an
+// RFC 9457 401 problem document — or a 302 redirect to /login for browser
+// navigations (Accept: text/html) — and any stale auth cookies are
+// cleared.
 func (m *Middleware) RequireUser(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		session, rotated, err := m.svc.Authenticate(r.Context(), r)
-		if rotated != nil {
-			http.SetCookie(w, rotated)
-		}
+		session, err := m.authenticate(w, r)
 		if err != nil {
 			m.clearAuth(w)
+			if errors.Is(err, ErrInternal) {
+				WriteProblem(w, http.StatusInternalServerError, "Internal Server Error",
+					"The server encountered an unexpected condition.")
+				return
+			}
 			if wantsHTMLNavigation(r) {
 				http.Redirect(w, r, "/login", http.StatusFound)
 				return
@@ -58,21 +63,41 @@ func (m *Middleware) RequireUser(next http.Handler) http.Handler {
 }
 
 // OptionalUser injects the authenticated session into the request context
-// when a valid cookie is present and never rejects the request. Stale
-// cookies are cleared so browsers do not keep retrying dead sessions.
+// when valid credentials are present and never rejects the request. Stale
+// cookies are cleared so browsers do not keep retrying dead sessions;
+// internal (non-auth) failures render anonymously without destroying
+// cookies that may still be valid once the dependency recovers.
 func (m *Middleware) OptionalUser(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		session, rotated, err := m.svc.Authenticate(r.Context(), r)
-		if rotated != nil {
-			http.SetCookie(w, rotated)
-		}
+		session, err := m.authenticate(w, r)
 		if err == nil && session != nil {
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, session)))
 			return
 		}
-		m.clearAuth(w)
+		if err == nil || errors.Is(err, ErrUnauthenticated) {
+			m.clearAuth(w)
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// authenticate runs the credential check and writes any rotated cookies.
+// Internal (non-auth) failures are surfaced so callers can answer 500
+// instead of silently logging the user out.
+func (m *Middleware) authenticate(w http.ResponseWriter, r *http.Request) (*Session, error) {
+	session, rotated, err := m.svc.Authenticate(r.Context(), r)
+	for _, cookie := range rotated {
+		http.SetCookie(w, cookie)
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Immediate invalidation: the account must still exist even while an
+	// access JWT is technically unexpired.
+	if err := m.svc.UserActive(r.Context(), session.UserID); err != nil {
+		return nil, err
+	}
+	return session, nil
 }
 
 // clearAuth writes the cookie-clearing Set-Cookie headers.

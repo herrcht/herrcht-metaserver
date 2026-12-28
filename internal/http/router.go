@@ -23,21 +23,38 @@ func NewRouter(cfg config.Config, logger *slog.Logger, pinger Pinger, authSvc *a
 	mux.HandleFunc("GET /healthz", healthzHandler)
 	mux.HandleFunc("GET /readyz", readyzHandler(pinger))
 
-	// Stateless OIDC/OAuth2 authentication API.
+	// Internal-account authentication API: OIDC callbacks (login and link
+	// intents), the internal JWT + rotating refresh token session, and
+	// account management. State-changing routes are CSRF-protected.
 	var authMW *auth.Middleware
 	if authSvc != nil {
 		authMW = auth.NewMiddleware(authSvc, logger)
 		mux.HandleFunc("GET /api/v1/auth/{provider}/login", authLoginHandler(authSvc))
+		mux.Handle("GET /api/v1/auth/{provider}/link", authMW.RequireUser(authLinkHandler(authSvc)))
 		mux.HandleFunc("GET /api/v1/auth/{provider}/callback", authCallbackHandler(authSvc))
 		mux.Handle("POST /api/v1/auth/logout",
 			auth.CSRF(csrfOrigins(cfg))(http.HandlerFunc(authLogoutHandler(authSvc))))
 		mux.Handle("GET /api/v1/auth/me",
-			authMW.RequireUser(http.HandlerFunc(authMeHandler)))
+			authMW.RequireUser(http.HandlerFunc(authMeHandler(authSvc))))
+
+		mux.Handle("PATCH /api/v1/account",
+			auth.CSRF(csrfOrigins(cfg))(authMW.RequireUser(http.HandlerFunc(accountUpdateHandler(authSvc)))))
+		mux.Handle("DELETE /api/v1/account",
+			auth.CSRF(csrfOrigins(cfg))(authMW.RequireUser(http.HandlerFunc(accountDeleteHandler(authSvc)))))
+		mux.Handle("DELETE /api/v1/account/identities/{provider}",
+			auth.CSRF(csrfOrigins(cfg))(authMW.RequireUser(http.HandlerFunc(identityUnlinkHandler(authSvc)))))
 	}
 
-	// Minimal server-rendered web UI (home + login pages).
+	// Combinatorial SVG avatars (public, deterministic, injection-free).
+	mux.HandleFunc("GET /api/v1/avatars/preview", avatarPreviewHandler)
+	if authSvc != nil {
+		mux.HandleFunc("GET /api/v1/avatars/{userID}", avatarUserHandler(authSvc))
+	}
+
+	// Minimal server-rendered web UI (home, login, account pages).
 	web.New(web.Options{
 		Auth:           authMW,
+		Service:        authSvc,
 		GoogleEnabled:  authSvc != nil && authSvc.Enabled(domain.ProviderGoogle),
 		DiscordEnabled: authSvc != nil && authSvc.Enabled(domain.ProviderDiscord),
 	}).Register(mux)

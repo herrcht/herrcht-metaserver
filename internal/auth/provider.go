@@ -42,9 +42,10 @@ var (
 	ErrInternal = errors.New("auth: internal error")
 )
 
-// Tokens holds the provider token set received during code exchange or
-// refresh. Tokens are stored only in encrypted cookies, never in the
-// database, and are never logged.
+// Tokens holds the provider token set received during code exchange. It
+// is used strictly in-flight (for example to call Discord's user endpoint)
+// and is then discarded: provider tokens are never stored in cookies or
+// the database, and never logged.
 type Tokens struct {
 	AccessToken  string
 	IDToken      string // Google only
@@ -53,33 +54,29 @@ type Tokens struct {
 }
 
 // Profile is the minimal verified identity extracted from a provider
-// response during the callback. Emails are deliberately not part of it.
+// response during the callback. Emails and avatar URLs are deliberately
+// not part of it: avatars are generated internally from the combinatorial
+// catalog.
 type Profile struct {
 	ProviderUserID string
 	DisplayName    string
-	AvatarURL      string
 	Verified       bool
 }
 
-// provider is the contract every identity provider implements.
+// provider is the contract every identity provider implements. Providers
+// are used exclusively during the OAuth callback to prove an external
+// identity; the resulting session is carried by internal credentials, so
+// no provider-side refresh, revocation, or session validation exists.
 type provider interface {
 	// Name returns "google" or "discord".
 	Name() string
 	// AuthCodeURL builds the provider authorization redirect.
 	AuthCodeURL(state, nonce, codeChallenge string) (string, error)
 	// ExchangeCode trades an authorization code (with its PKCE verifier
-	// and, for Google, the expected nonce) for tokens and the verified
-	// profile. It must fail with ErrUnverified before any token or profile
-	// is returned for unverified accounts.
-	ExchangeCode(ctx context.Context, code, codeVerifier, nonce string) (*Tokens, *Profile, error)
-	// Refresh exchanges a refresh token for a fresh token set. A revoked
-	// or expired refresh token yields an error wrapping ErrUpstream.
-	Refresh(ctx context.Context, refreshToken string) (*Tokens, error)
-	// Revoke best-effort revokes a token at the provider.
-	Revoke(ctx context.Context, token string) error
-	// SessionValid reports whether the token set is still locally
-	// acceptable (signature/expiry checks); an error means "refresh now".
-	SessionValid(ctx context.Context, t *Tokens, now time.Time) error
+	// and, for Google, the expected nonce) for the verified profile. It
+	// must fail with ErrUnverified before any profile is returned for
+	// unverified accounts.
+	ExchangeCode(ctx context.Context, code, codeVerifier, nonce string) (*Profile, error)
 }
 
 // tokenResponse is the shared OAuth2 token endpoint response shape.
