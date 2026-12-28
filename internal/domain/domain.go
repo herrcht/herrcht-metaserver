@@ -3,12 +3,14 @@
 package domain
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Authentication providers supported by the metaserver OIDC flow.
@@ -17,18 +19,51 @@ const (
 	ProviderDiscord = "discord"
 )
 
-// User is an OIDC-authenticated account scoped strictly to the catalog.
-// It holds no authority over any game server account. Authentication is
-// stateless: no sessions or provider tokens are persisted, and the profile
-// is limited to the minimal fields needed to label catalog content.
+// Repository sentinel errors shared between the storage layer (which
+// returns them) and the auth/http layers (which classify them). They live
+// in domain so no layer needs to import another for error classification.
+var (
+	// ErrUserNotFound indicates no user matches the given internal ID.
+	ErrUserNotFound = errors.New("domain: user not found")
+	// ErrIdentityNotFound indicates the user holds no identity for the
+	// requested provider.
+	ErrIdentityNotFound = errors.New("domain: identity not found")
+	// ErrLastIdentity indicates the account's only remaining provider
+	// identity cannot be removed (accounts must never be orphaned).
+	ErrLastIdentity = errors.New("domain: cannot remove the last linked identity")
+	// ErrConflict indicates a UNIQUE constraint violation (an external
+	// identity is already linked, or the account already links the
+	// provider).
+	ErrConflict = errors.New("domain: unique constraint conflict")
+	// ErrTokenInvalid indicates an unknown, revoked, or expired refresh
+	// token.
+	ErrTokenInvalid = errors.New("domain: refresh token invalid")
+)
+
+// User is an internal account scoped strictly to the catalog. It holds no
+// authority over any game server account. External provider identities are
+// linked through UserIdentity rows; the account itself stores no emails,
+// provider tokens, or admin flags. AvatarConfig holds the JSON-encoded
+// combinatorial avatar parts (strictly validated against the avatar
+// catalog — never an external URL or upload).
 type User struct {
+	ID           int64
+	DisplayName  string
+	AvatarConfig string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+// UserIdentity links one external provider identity (Google or Discord) to
+// an internal account. UNIQUE(provider, provider_user_id) guarantees an
+// external identity belongs to at most one account; UNIQUE(user_id,
+// provider) guarantees at most one link per provider per account.
+type UserIdentity struct {
 	ID             int64
+	UserID         int64
 	Provider       string
 	ProviderUserID string
-	DisplayName    string
-	AvatarURL      string
 	CreatedAt      time.Time
-	UpdatedAt      time.Time
 }
 
 // Server is a catalog entry discovered and listed by the metaserver.
@@ -67,13 +102,45 @@ type Comment struct {
 
 // Validation limits shared across entities.
 const (
-	MaxNameLength       = 80
-	MaxCommentLength    = 4000
-	MaxTags             = 12
-	MaxTagLength        = 32
-	MaxDescriptionLangs = 16
-	MaxDescriptionLen   = 2000
+	MaxNameLength        = 80
+	MaxCommentLength     = 4000
+	MaxTags              = 12
+	MaxTagLength         = 32
+	MaxDescriptionLangs  = 16
+	MaxDescriptionLen    = 2000
+	MaxDisplayNameLength = 40
+	DefaultDisplayName   = "Explorer"
 )
+
+// displayNameRE accepts display names built from Unicode letters and digits
+// (optionally preceded or followed by nothing), with spaces and the small
+// punctuation set `space - _ . '`. The first character must be a letter or
+// digit. Angle brackets, quotes, backslashes, control characters, and other
+// markup are rejected: names are rendered into HTML and must never carry
+// injectable syntax even though templates auto-escape.
+var displayNameRE = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} \-_.']{0,39}$`)
+
+// ValidateDisplayName normalizes and validates an account display name.
+// Surrounding whitespace is trimmed; the result must be 1–40 characters
+// built from the allowed character set.
+func ValidateDisplayName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", fmt.Errorf("domain: display name must not be empty")
+	}
+	if utf8.RuneCountInString(name) > MaxDisplayNameLength {
+		return "", fmt.Errorf("domain: display name exceeds %d characters", MaxDisplayNameLength)
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("domain: display name must not contain control characters")
+		}
+	}
+	if !displayNameRE.MatchString(name) {
+		return "", fmt.Errorf("domain: display name may only contain letters, digits, spaces, and the characters - _ . '")
+	}
+	return name, nil
+}
 
 // schemaV2LangRE matches the BCP-47 style language codes used as keys in the
 // Schema v2 `descriptions` map (e.g. "en", "pt-BR", "zh-Hans").

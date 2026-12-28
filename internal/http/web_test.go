@@ -7,16 +7,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/herrcht/herrcht-metaserver/internal/auth"
 	"github.com/herrcht/herrcht-metaserver/internal/storage"
 )
 
 func TestWebHomeUnauthenticated(t *testing.T) {
-	f := newFakeOIDC(t)
-	handler, _ := newAuthTestRouter(t, f, 0)
+	rig := newTestRig(t)
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
+	rig.handler.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -37,12 +37,11 @@ func TestWebHomeUnauthenticated(t *testing.T) {
 }
 
 func TestWebHomeAuthenticated(t *testing.T) {
-	f := newFakeOIDC(t)
-	handler, _ := newAuthTestRouter(t, f, 0)
+	rig := newTestRig(t)
 
-	loginRec := performGoogleLogin(t, handler, f, "/")
-	cookies := loginRec.Result().Cookies()
-	csrf := findCookie(t, cookies, "metaserver_csrf")
+	loginRec := performGoogleLogin(t, rig, "/")
+	cookies := sessionCookies(t, loginRec)
+	csrf := findCookie(t, cookies, auth.CSRFCookieName)
 	if csrf == nil {
 		t.Fatalf("CSRF cookie not set after login")
 	}
@@ -52,24 +51,29 @@ func TestWebHomeAuthenticated(t *testing.T) {
 		req.AddCookie(cookie)
 	}
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
+	rig.handler.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
 	}
 	body := rec.Body.String()
-	// The minimal profile is rendered.
+	// The internal profile is rendered.
 	if !strings.Contains(body, "Ada Lovelace") {
 		t.Errorf("home page is missing the display name")
 	}
-	if !strings.Contains(body, "Provider: google") {
-		t.Errorf("home page is missing the provider")
+	// The avatar is the deterministic internal SVG endpoint.
+	if !strings.Contains(body, `<img src="/api/v1/avatars/1"`) {
+		t.Errorf("home page is missing the internal avatar img: %s", body)
 	}
-	// The avatar is rendered as an img when present.
-	if !strings.Contains(body, `<img src="https://example.com/avatar.png"`) {
-		t.Errorf("home page is missing the avatar img")
+	// No external provider avatar URLs are rendered anymore.
+	if strings.Contains(body, "example.com/avatar.png") || strings.Contains(body, "cdn.discordapp.com") {
+		t.Errorf("home page renders an external provider avatar")
 	}
-	// The logout form and the injected CSRF meta tag are present.
+	// The account settings link and the logout form with the injected
+	// CSRF meta tag are present.
+	if !strings.Contains(body, `href="/account"`) {
+		t.Errorf("home page is missing the account settings link")
+	}
 	if !strings.Contains(body, `id="logout-form"`) || !strings.Contains(body, "Log out") {
 		t.Errorf("home page is missing the logout form")
 	}
@@ -85,13 +89,12 @@ func TestWebHomeAuthenticated(t *testing.T) {
 }
 
 func TestWebHomeClearsStaleCookie(t *testing.T) {
-	f := newFakeOIDC(t)
-	handler, _ := newAuthTestRouter(t, f, 0)
+	rig := newTestRig(t)
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.AddCookie(&http.Cookie{Name: "metaserver_session", Value: "garbage-value"})
+	req.AddCookie(&http.Cookie{Name: auth.AccessTokenCookieName, Value: "garbage-value"})
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
+	rig.handler.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -101,7 +104,7 @@ func TestWebHomeClearsStaleCookie(t *testing.T) {
 	}
 	found := false
 	for _, cookie := range rec.Result().Cookies() {
-		if cookie.Name == "metaserver_session" && cookie.MaxAge < 0 {
+		if cookie.Name == auth.AccessTokenCookieName && cookie.MaxAge < 0 {
 			found = true
 		}
 	}
@@ -111,12 +114,11 @@ func TestWebHomeClearsStaleCookie(t *testing.T) {
 }
 
 func TestWebLoginPage(t *testing.T) {
-	f := newFakeOIDC(t)
-	handler, _ := newAuthTestRouter(t, f, 0)
+	rig := newTestRig(t)
 
 	req := httptest.NewRequest(http.MethodGet, "/login?return_to=%2Fservers", nil)
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
+	rig.handler.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -130,12 +132,9 @@ func TestWebLoginPage(t *testing.T) {
 	if !strings.Contains(body, `href="/api/v1/auth/google/login?return_to=%2Fservers"`) {
 		t.Errorf("login page does not propagate return_to: %s", body)
 	}
-	// Discord is not configured on this service: the button is disabled.
-	if !strings.Contains(body, "Continue with Discord") || !strings.Contains(body, "not configured") {
-		t.Errorf("login page does not disable the unconfigured Discord provider")
-	}
-	if strings.Contains(body, `href="/api/v1/auth/discord/login`) {
-		t.Errorf("unconfigured Discord provider renders a live link")
+	// Both providers are configured on this rig.
+	if !strings.Contains(body, "Continue with Discord") {
+		t.Errorf("login page is missing the Discord button")
 	}
 	// No error query parameter: no error banner.
 	if strings.Contains(body, `role="alert"`) {
@@ -144,8 +143,7 @@ func TestWebLoginPage(t *testing.T) {
 }
 
 func TestWebLoginPageErrors(t *testing.T) {
-	f := newFakeOIDC(t)
-	handler, _ := newAuthTestRouter(t, f, 0)
+	rig := newTestRig(t)
 
 	tests := []struct {
 		code     string
@@ -155,6 +153,7 @@ func TestWebLoginPageErrors(t *testing.T) {
 		{code: "unverified_account", contains: "not verified"},
 		{code: "invalid_state", contains: "expired or was invalid"},
 		{code: "access_denied", contains: "cancelled"},
+		{code: "session_expired", contains: "session has ended"},
 		{code: "auth_failed", contains: "Sign-in failed"},
 		{code: "bogus-code", contains: "Sign-in failed", absent: "bogus-code"},
 	}
@@ -162,7 +161,7 @@ func TestWebLoginPageErrors(t *testing.T) {
 		t.Run(tt.code, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/login?error="+tt.code, nil)
 			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, req)
+			rig.handler.ServeHTTP(rec, req)
 
 			if rec.Code != http.StatusOK {
 				t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -179,12 +178,11 @@ func TestWebLoginPageErrors(t *testing.T) {
 }
 
 func TestWebLoginPageFallsBackOnInvalidReturnTo(t *testing.T) {
-	f := newFakeOIDC(t)
-	handler, _ := newAuthTestRouter(t, f, 0)
+	rig := newTestRig(t)
 
 	req := httptest.NewRequest(http.MethodGet, "/login?return_to=https%3A%2F%2Fevil.example.com", nil)
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
+	rig.handler.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -228,5 +226,130 @@ func TestWebLoginWithoutAuthConfig(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Sign in") {
 		t.Errorf("home without auth config = %d %q", rec.Code, "missing sign-in")
+	}
+
+	// The account page redirects to the login page.
+	req = httptest.NewRequest(http.MethodGet, "/account", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Errorf("account without auth config = %d, want %d", rec.Code, http.StatusFound)
+	}
+}
+
+// --- Account page ---
+
+func TestWebAccountRedirectsWhenUnauthenticated(t *testing.T) {
+	rig := newTestRig(t)
+
+	req := httptest.NewRequest(http.MethodGet, "/account", nil)
+	rec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusFound)
+	}
+	if got := rec.Result().Header.Get("Location"); got != "/login?return_to=%2Faccount" {
+		t.Errorf("Location = %q, want /login?return_to=%%2Faccount", got)
+	}
+}
+
+func TestWebAccountPageAuthenticated(t *testing.T) {
+	rig := newTestRig(t)
+
+	loginRec := performGoogleLogin(t, rig, "/")
+	cookies := sessionCookies(t, loginRec)
+
+	req := httptest.NewRequest(http.MethodGet, "/account", nil)
+	for _, cookie := range cookies {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	body := rec.Body.String()
+	// Profile, avatar, and the embedded part catalog.
+	if !strings.Contains(body, "Ada Lovelace") {
+		t.Errorf("account page is missing the display name")
+	}
+	if !strings.Contains(body, `src="/api/v1/avatars/1"`) {
+		t.Errorf("account page is missing the avatar img")
+	}
+	if !strings.Contains(body, "AVATAR_CATALOG") {
+		t.Errorf("account page is missing the embedded avatar catalog")
+	}
+	if !strings.Contains(body, `"background"`) || !strings.Contains(body, `"headgear"`) {
+		t.Errorf("account page catalog is missing categories")
+	}
+	// Linked accounts section: Google linked, Discord not.
+	if !strings.Contains(body, "Linked accounts") {
+		t.Errorf("account page is missing the linked accounts section")
+	}
+	if !strings.Contains(body, `data-unlink="google"`) {
+		t.Errorf("account page is missing the Google unlink button")
+	}
+	if !strings.Contains(body, `href="/api/v1/auth/discord/link"`) {
+		t.Errorf("account page is missing the Discord link button")
+	}
+	// With only one linked provider, the unlink button is disabled.
+	if !strings.Contains(body, "disabled") {
+		t.Errorf("account page does not disable the unlink button for the last provider")
+	}
+	// Delete account action and logout.
+	if !strings.Contains(body, `id="delete-account"`) || !strings.Contains(body, "Delete account") {
+		t.Errorf("account page is missing the delete account action")
+	}
+	if !strings.Contains(body, `id="logout-form"`) {
+		t.Errorf("account page is missing the logout form")
+	}
+	// No tokens are rendered.
+	for _, forbidden := range []string{"http-test-refresh-token", "http-test-access-token"} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("account page exposes %q", forbidden)
+		}
+	}
+}
+
+func TestWebAccountPageMessages(t *testing.T) {
+	rig := newTestRig(t)
+	loginRec := performGoogleLogin(t, rig, "/")
+	cookies := sessionCookies(t, loginRec)
+
+	tests := []struct {
+		query    string
+		contains string
+		absent   string
+	}{
+		{query: "?error=identity_already_linked", contains: "already linked to another account"},
+		{query: "?error=provider_already_linked", contains: "already links that provider"},
+		{query: "?error=unverified_account", contains: "not verified"},
+		{query: "?error=bogus-code", contains: "request failed", absent: "bogus-code"},
+		{query: "?linked=discord", contains: "Discord account linked successfully"},
+		{query: "?linked=evil-value", contains: "", absent: "evil-value"},
+		{query: "?welcome=1", contains: "Welcome"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.query, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/account"+tt.query, nil)
+			for _, cookie := range cookies {
+				req.AddCookie(cookie)
+			}
+			rec := httptest.NewRecorder()
+			rig.handler.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+			}
+			body := rec.Body.String()
+			if tt.contains != "" && !strings.Contains(body, tt.contains) {
+				t.Errorf("account page for %q is missing %q", tt.query, tt.contains)
+			}
+			if tt.absent != "" && strings.Contains(body, tt.absent) {
+				t.Errorf("account page reflects the raw query value %q for %q", tt.absent, tt.query)
+			}
+		})
 	}
 }

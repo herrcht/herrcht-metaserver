@@ -3,14 +3,16 @@ package http
 import (
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/herrcht/herrcht-metaserver/internal/auth"
 	"github.com/herrcht/herrcht-metaserver/internal/domain"
 )
 
-// authLoginHandler starts the provider authorization flow: it validates the
-// provider and the return_to parameter, stores the encrypted OAuth
-// transaction in a short-lived cookie, and redirects to the provider.
+// authLoginHandler starts the unauthenticated provider authorization flow:
+// it validates the provider and the return_to parameter, stores the
+// encrypted OAuth transaction in a short-lived cookie, and redirects to
+// the provider.
 func authLoginHandler(svc *auth.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		provider := r.PathValue("provider")
@@ -41,10 +43,49 @@ func authLoginHandler(svc *auth.Service) http.HandlerFunc {
 	}
 }
 
-// authCallbackHandler completes the provider authorization flow: it
-// validates the OAuth transaction, enforces the provider's verified-account
-// check, upserts the minimal user profile, issues the encrypted session
-// cookies, and redirects back to the validated return path.
+// authLinkHandler starts the authenticated provider-linking flow: the
+// external identity proven by the callback is attached to the currently
+// authenticated account. It requires a valid session.
+func authLinkHandler(svc *auth.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		provider := r.PathValue("provider")
+		if domain.ValidateProvider(provider) != nil {
+			WriteProblem(w, http.StatusNotFound, "Not Found",
+				"The requested resource does not exist.")
+			return
+		}
+		if !svc.Enabled(provider) {
+			WriteProblem(w, http.StatusNotImplemented, "Provider Not Configured",
+				"The requested authentication provider is not configured on this server.")
+			return
+		}
+		session, ok := auth.UserFromContext(r.Context())
+		if !ok {
+			WriteProblem(w, http.StatusUnauthorized, "Unauthorized",
+				"Linking a provider requires an authenticated account.")
+			return
+		}
+		authURL, cookie, err := svc.BeginLink(r.Context(), session.UserID, provider)
+		if err != nil {
+			if errors.Is(err, auth.ErrUserNotFound) {
+				WriteProblem(w, http.StatusUnauthorized, "Unauthorized",
+					"Authentication is required or has expired.")
+				return
+			}
+			WriteProblem(w, http.StatusBadGateway, "Provider Unavailable",
+				"The authentication provider could not be reached.")
+			return
+		}
+		http.SetCookie(w, cookie)
+		http.Redirect(w, r, authURL, http.StatusFound)
+	}
+}
+
+// authCallbackHandler completes the provider authorization flow for both
+// intents (login and link): it validates the OAuth transaction, enforces
+// the provider's verified-account check, registers or loads the internal
+// account (login), attaches the identity (link), issues the internal
+// credential cookies, and redirects onward.
 func authCallbackHandler(svc *auth.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		provider := r.PathValue("provider")
@@ -54,7 +95,7 @@ func authCallbackHandler(svc *auth.Service) http.HandlerFunc {
 			return
 		}
 		txCookie, _ := r.Cookie(auth.TxCookieName)
-		result, err := svc.CompleteLogin(r.Context(), provider, r.URL.Query(), txCookie)
+		result, err := svc.CompleteCallback(r.Context(), provider, r.URL.Query(), txCookie)
 		// The transaction cookie is always consumed, success or failure.
 		for _, cookie := range result.ClearCookies {
 			http.SetCookie(w, cookie)
@@ -73,8 +114,11 @@ func authCallbackHandler(svc *auth.Service) http.HandlerFunc {
 			}
 			return
 		}
-		if result.SessionCookie != nil {
-			http.SetCookie(w, result.SessionCookie)
+		if result.AccessCookie != nil {
+			http.SetCookie(w, result.AccessCookie)
+		}
+		if result.RefreshCookie != nil {
+			http.SetCookie(w, result.RefreshCookie)
 		}
 		if result.CSRFCookie != nil {
 			http.SetCookie(w, result.CSRFCookie)
@@ -83,8 +127,8 @@ func authCallbackHandler(svc *auth.Service) http.HandlerFunc {
 	}
 }
 
-// authLogoutHandler clears all auth cookies after a best-effort provider
-// revocation. It is protected by the CSRF middleware in the router.
+// authLogoutHandler revokes the current refresh token and clears all auth
+// cookies. It is protected by the CSRF middleware in the router.
 func authLogoutHandler(svc *auth.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		cookies, err := svc.Logout(r.Context(), r)
@@ -100,23 +144,47 @@ func authLogoutHandler(svc *auth.Service) http.HandlerFunc {
 	}
 }
 
-// authMeHandler returns the minimal profile of the authenticated user, as
-// injected by the auth middleware.
-func authMeHandler(w http.ResponseWriter, r *http.Request) {
-	session, ok := auth.UserFromContext(r.Context())
-	if !ok {
+// authMeHandler returns the profile of the authenticated user, as injected
+// by the auth middleware: the internal ID, the editable display name, the
+// combinatorial avatar configuration, the deterministic avatar URL, and
+// the linked providers.
+func authMeHandler(svc *auth.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		session, ok := auth.UserFromContext(r.Context())
+		if !ok {
+			WriteProblem(w, http.StatusUnauthorized, "Unauthorized",
+				"Authentication is required.")
+			return
+		}
+		profile, err := svc.Profile(r.Context(), session.UserID)
+		if err != nil {
+			writeProfileError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, profileResponse(profile))
+	}
+}
+
+// profileResponse is the wire shape of an account profile.
+func profileResponse(profile *auth.ProfileView) map[string]any {
+	return map[string]any{
+		"id":               profile.UserID,
+		"display_name":     profile.DisplayName,
+		"avatar_config":    profile.AvatarConfig,
+		"avatar_url":       "/api/v1/avatars/" + strconv.FormatInt(profile.UserID, 10),
+		"linked_providers": profile.LinkedProviders,
+	}
+}
+
+// writeProfileError maps profile-loading failures onto HTTP responses. It
+// is used by session-bound handlers only; the public avatar endpoint maps
+// its errors separately.
+func writeProfileError(w http.ResponseWriter, err error) {
+	if errors.Is(err, auth.ErrUserNotFound) {
 		WriteProblem(w, http.StatusUnauthorized, "Unauthorized",
-			"Authentication is required.")
+			"The account associated with this session no longer exists.")
 		return
 	}
-	var avatar any // null when the profile has no avatar
-	if session.AvatarURL != "" {
-		avatar = session.AvatarURL
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id":           session.UserID,
-		"provider":     session.Provider,
-		"display_name": session.DisplayName,
-		"avatar_url":   avatar,
-	})
+	WriteProblem(w, http.StatusInternalServerError, "Internal Server Error",
+		"The server encountered an unexpected condition.")
 }

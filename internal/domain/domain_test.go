@@ -182,3 +182,43 @@ func TestValidateReturnTo(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateDisplayName(t *testing.T) {
+	// Valid names are trimmed and accepted verbatim.
+	for _, in := range []string{"Ada", "Ada Lovelace", "Ada-1", "Ada_L", "Ada.L", "O'Brien", "Ádâ Löveláce", "3Der", "a"} {
+		got, err := ValidateDisplayName(in)
+		if err != nil || got != in {
+			t.Errorf("ValidateDisplayName(%q) = (%q, %v); want it unchanged", in, got, err)
+		}
+	}
+	// Surrounding whitespace is trimmed.
+	if got, err := ValidateDisplayName("  Ada  "); err != nil || got != "Ada" {
+		t.Errorf("ValidateDisplayName(padded) = (%q, %v); want \"Ada\"", got, err)
+	}
+	// Empty, overlong, and injectable names are rejected.
+	for _, in := range []string{
+		"",
+		"   ",
+		strings.Repeat("x", MaxDisplayNameLength+1),
+		"<script>alert(1)</script>",
+		"Ada \"quoted\"",
+		`Ada "x"`,
+		`Ada 'a"b`,
+		"Ada\\Last",
+		"Ada;DROP",
+		"Ada\nLovelace",
+		"Ada\tLovelace",
+		"-Ada",
+		".Ada",
+		"'Ada",
+		"  -Ada  ",
+	} {
+		if got, err := ValidateDisplayName(in); err == nil {
+			t.Errorf("ValidateDisplayName(%q) = (%q, nil); want rejection", in, got)
+		}
+	}
+	// Exactly at the limit is accepted.
+	if _, err := ValidateDisplayName(strings.Repeat("x", MaxDisplayNameLength)); err != nil {
+		t.Errorf("ValidateDisplayName(%d chars) = %v; want nil", MaxDisplayNameLength, err)
+	}
+}

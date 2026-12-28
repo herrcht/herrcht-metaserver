@@ -86,19 +86,26 @@ curl http://localhost:8080/readyz    # readiness -> 200 {"status":"ready"} (data
 
 ### Authentication & Web UI (development)
 
-The service ships a minimal server-rendered UI (stdlib `html/template` + `embed.FS`, no build step) to exercise the authentication flow in the browser:
+The service ships a minimal server-rendered UI (stdlib `html/template` + `embed.FS`, no build step):
 
-- `GET /` — status page: sign-in link when unauthenticated; the minimal profile (`display_name`, `provider`, avatar) and a CSRF-protected logout button when authenticated.
+- `GET /` — status page: sign-in link when unauthenticated; the internal profile (display name + generated SVG avatar) and a CSRF-protected logout button when authenticated.
 - `GET /login` — provider buttons with `return_to` propagation; unconfigured providers are shown as disabled.
+- `GET /account` — profile editor: display name, combinatorial avatar selector with live preview, linked-provider management (link/unlink Google & Discord), and account deletion.
 
 The underlying API:
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
 | `GET` | `/api/v1/auth/{provider}/login` | Starts the flow (`google` \| `discord`); optional `return_to` must be a relative internal path |
-| `GET` | `/api/v1/auth/{provider}/callback` | Completes the flow (PKCE + state + nonce validated), upserts the minimal profile, issues session cookies |
-| `POST` | `/api/v1/auth/logout` | CSRF-protected; best-effort provider revocation; clears all auth cookies |
-| `GET` | `/api/v1/auth/me` | Minimal profile (`id`, `provider`, `display_name`, `avatar_url`); `401` when unauthenticated |
+| `GET` | `/api/v1/auth/{provider}/link` | Authenticated; attaches a verified external identity to the current account |
+| `GET` | `/api/v1/auth/{provider}/callback` | Completes login/link transactions (PKCE + state + nonce validated), issues internal credentials |
+| `POST` | `/api/v1/auth/logout` | CSRF-protected; revokes the current refresh token; clears all auth cookies |
+| `GET` | `/api/v1/auth/me` | Profile (`id`, `display_name`, `avatar_config`, `avatar_url`, `linked_providers`); `401` when unauthenticated |
+| `PATCH` | `/api/v1/account` | CSRF-protected; updates `display_name` and/or `avatar_config` |
+| `DELETE` | `/api/v1/account` | CSRF-protected; deletes the account (cascades identities & refresh tokens); `204` |
+| `DELETE` | `/api/v1/account/identities/{provider}` | CSRF-protected; unlinks a provider (`409` for the last identity) |
+| `GET` | `/api/v1/avatars/preview` | Renders a catalog avatar selection as `image/svg+xml` |
+| `GET` | `/api/v1/avatars/{userID}` | Renders an account's stored avatar |
 
 To enable a provider, set its OIDC client credentials and the cookie secret:
 
@@ -111,12 +118,14 @@ go run ./cmd/metaserver
 
 Security model highlights:
 
-- **Stateless sessions** — no `sessions` table; provider tokens (`id_token`/`access_token`/`refresh_token`) are stored only in encrypted HTTP-only cookies (AES-256-GCM, key derived from `SESSION_SECRET`) and never in the database or logs.
+- **Internal accounts** — provider tokens (`id_token`/`access_token`/`refresh_token`) are discarded right after the OAuth callback; only internal credentials are issued. The session is a short-lived HS256 access JWT (`metaserver_access`, 15m) plus an opaque rotating refresh token (`metaserver_refresh`, 30d) stored as a SHA-256 hash — never in plaintext, never at the provider after login.
 - **Verified accounts only** — Google `email_verified` and Discord `verified` must be true; unverified accounts are rejected before any user is created.
-- **Transparent refresh & revocation** — expired or stale grants are refreshed automatically; a revoked grant fails cleanly, clears the cookies, and answers `401` (or redirects to `/login` for browser navigations).
+- **Cross-provider linking** — one internal account can link Google and Discord (one link per provider); an external identity can belong to at most one account, and the last identity can never be unlinked.
+- **Transparent rotation & revocation** — expired access JWTs are refreshed via the rotating refresh token; revoked tokens fail cleanly, clear the cookies, and answer `401` (or redirect to `/login` for browser navigations). Account deletion invalidates sessions immediately.
 - **CSRF protection** — state-changing endpoints validate `Origin`/`Referer` allowlists or a double-submit `X-CSRF-Token` header.
+- **Generated avatars** — no uploads and no external provider avatar images: avatars are deterministic combinatorial SVGs rendered from a fixed catalog and served with a strict `default-src 'none'` CSP.
 
-Cookie flags (`COOKIE_SECURE`, `COOKIE_SAMESITE`) and the proactive refresh window (`AUTH_REFRESH_INTERVAL`) are configurable; see [`.env.example`](.env.example).
+Cookie flags (`COOKIE_SECURE`, `COOKIE_SAMESITE`) are configurable; see [`.env.example`](.env.example).
 
 ## License
 

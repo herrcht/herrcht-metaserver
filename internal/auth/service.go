@@ -10,20 +10,60 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/herrcht/herrcht-metaserver/internal/avatar"
 	"github.com/herrcht/herrcht-metaserver/internal/domain"
 )
 
-// UserStore persists the minimal user profile during login. Implementations
-// must not store provider tokens, emails, or admin flags.
-type UserStore interface {
-	UpsertUser(ctx context.Context, provider, providerUserID, displayName, avatarURL string) (*domain.User, error)
+// AccountStore persists internal accounts and their external provider
+// identities. Implementations must not store provider tokens, emails, or
+// admin flags.
+type AccountStore interface {
+	CreateUserWithIdentity(ctx context.Context, provider, providerUserID, displayName, avatarConfig string) (*domain.User, bool, error)
+	GetUserByID(ctx context.Context, id int64) (*domain.User, error)
+	UpdateUserProfile(ctx context.Context, id int64, displayName, avatarConfig string) (*domain.User, error)
+	DeleteUser(ctx context.Context, id int64) error
+	FindIdentity(ctx context.Context, provider, providerUserID string) (*domain.UserIdentity, error)
+	FindUserIdentity(ctx context.Context, userID int64, provider string) (*domain.UserIdentity, error)
+	ListIdentities(ctx context.Context, userID int64) ([]domain.UserIdentity, error)
+	AddIdentity(ctx context.Context, userID int64, provider, providerUserID string) error
+	RemoveIdentity(ctx context.Context, userID int64, provider string) error
 }
 
-// Defaults for the authentication service.
+// RefreshTokenStore persists the hashed, rotating refresh tokens. Only
+// SHA-256 hashes are stored; plaintext tokens never touch the database.
+type RefreshTokenStore interface {
+	CreateRefreshToken(ctx context.Context, userID int64, tokenHash string, expiresAt time.Time) error
+	ConsumeRefreshToken(ctx context.Context, tokenHash string, now time.Time) (int64, error)
+	RevokeRefreshToken(ctx context.Context, tokenHash string) error
+}
+
+// Transaction intents carried by the encrypted OAuth transaction cookie.
 const (
-	defaultRefreshMargin   = time.Minute
-	defaultProviderTimeout = 15 * time.Second
-	revokeTimeout          = 5 * time.Second
+	// IntentLogin signs in (or registers) an account from an external
+	// identity.
+	IntentLogin = "login"
+	// IntentLink attaches an external identity to an already
+	// authenticated account.
+	IntentLink = "link"
+)
+
+// Defaults for the authentication service.
+const defaultProviderTimeout = 15 * time.Second
+
+// Sentinel errors of the account and linking flows.
+var (
+	// ErrIdentityAlreadyLinked indicates the external provider identity
+	// is already linked to some account (the same or a different one).
+	ErrIdentityAlreadyLinked = errors.New("auth: identity already linked")
+	// ErrProviderAlreadyLinked indicates the account already links an
+	// identity for the requested provider.
+	ErrProviderAlreadyLinked = errors.New("auth: provider already linked")
+	// ErrLastIdentity indicates the account's only remaining provider
+	// identity cannot be unlinked (accounts must never be orphaned).
+	ErrLastIdentity = errors.New("auth: cannot unlink the last identity")
+	// ErrUserNotFound indicates the internal account no longer exists
+	// (deleted between token issuance and request handling).
+	ErrUserNotFound = errors.New("auth: user not found")
 )
 
 // Config configures the authentication service.
@@ -36,16 +76,17 @@ type Config struct {
 	// PublicBaseURL anchors the registered redirect URIs
 	// (<base>/api/v1/auth/<provider>/callback).
 	PublicBaseURL string
-	// CookieSecret is the key material for the AEAD cookie sealer.
+	// CookieSecret is the key material for the AEAD cookie sealer and
+	// (via a purpose-separated HKDF derivation) the HS256 access-token
+	// signing key.
 	CookieSecret string
 	// CookieSecure and CookieSameSite control the auth cookie flags.
 	CookieSecure   bool
 	CookieSameSite string
-	// RefreshMargin triggers a refresh when a token expires within this
-	// window. RefreshInterval proactively refreshes sessions older than
-	// this duration when a refresh token exists; zero disables it.
-	RefreshMargin   time.Duration
-	RefreshInterval time.Duration
+	// AccessTokenTTL and RefreshTokenTTL default to the package
+	// constants when zero.
+	AccessTokenTTL  time.Duration
+	RefreshTokenTTL time.Duration
 	// HTTPClient and Now are injectable for tests; nil falls back to a
 	// timeout-bound client and time.Now.
 	HTTPClient *http.Client
@@ -53,31 +94,41 @@ type Config struct {
 
 	// Test seams: override provider endpoints (empty = production).
 	GoogleDiscoveryURL string
-	GoogleRevokeURL    string
 	DiscordAPIBaseURL  string
 }
 
-// Service orchestrates the stateless OIDC/OAuth2 flows for both providers.
+// Service orchestrates the internal-account authentication flows: OIDC
+// provider callbacks (login and link intents) plus the internal access
+// JWT and rotating refresh token session.
 type Service struct {
 	providers map[string]provider
-	users     UserStore
+	accounts  AccountStore
+	tokens    RefreshTokenStore
 	sealer    *Sealer
+	signer    *AccessTokenSigner
 	opts      cookieOptions
 	logger    *slog.Logger
 	now       func() time.Time
 
-	refreshMargin   time.Duration
-	refreshInterval time.Duration
+	accessTTL  time.Duration
+	refreshTTL time.Duration
 }
 
 // NewService builds the authentication service. At least one provider must
-// be configured for the service to be useful, but construction succeeds
+// be configured for the login flow to be useful, but construction succeeds
 // with none so the router can answer 501 instead of crashing.
-func NewService(cfg Config, users UserStore, logger *slog.Logger) (*Service, error) {
-	if users == nil {
-		return nil, errors.New("auth: user store is required")
+func NewService(cfg Config, accounts AccountStore, tokens RefreshTokenStore, logger *slog.Logger) (*Service, error) {
+	if accounts == nil {
+		return nil, errors.New("auth: account store is required")
+	}
+	if tokens == nil {
+		return nil, errors.New("auth: refresh token store is required")
 	}
 	sealer, err := NewSealer(cfg.CookieSecret)
+	if err != nil {
+		return nil, err
+	}
+	signer, err := NewAccessTokenSigner(cfg.CookieSecret)
 	if err != nil {
 		return nil, err
 	}
@@ -92,24 +143,29 @@ func NewService(cfg Config, users UserStore, logger *slog.Logger) (*Service, err
 	if logger == nil {
 		logger = slog.Default()
 	}
-	s := &Service{
-		providers:       make(map[string]provider, 2),
-		users:           users,
-		sealer:          sealer,
-		opts:            cookieOptions{secure: cfg.CookieSecure, sameSite: parseSameSite(cfg.CookieSameSite)},
-		logger:          logger,
-		now:             now,
-		refreshMargin:   cfg.RefreshMargin,
-		refreshInterval: cfg.RefreshInterval,
+	accessTTL := cfg.AccessTokenTTL
+	if accessTTL <= 0 {
+		accessTTL = DefaultAccessTokenTTL
 	}
-	if s.refreshMargin < 0 {
-		s.refreshMargin = 0
-	} else if s.refreshMargin == 0 {
-		s.refreshMargin = defaultRefreshMargin
+	refreshTTL := cfg.RefreshTokenTTL
+	if refreshTTL <= 0 {
+		refreshTTL = DefaultRefreshTokenTTL
+	}
+	s := &Service{
+		providers:  make(map[string]provider, 2),
+		accounts:   accounts,
+		tokens:     tokens,
+		sealer:     sealer,
+		signer:     signer,
+		opts:       cookieOptions{secure: cfg.CookieSecure, sameSite: parseSameSite(cfg.CookieSameSite)},
+		logger:     logger,
+		now:        now,
+		accessTTL:  accessTTL,
+		refreshTTL: refreshTTL,
 	}
 	if cfg.GoogleClientID != "" {
 		s.providers[ProviderGoogle] = newGoogleProvider(cfg.GoogleClientID, cfg.GoogleClientSecret,
-			cfg.PublicBaseURL, httpClient, now, cfg.GoogleDiscoveryURL, cfg.GoogleRevokeURL)
+			cfg.PublicBaseURL, httpClient, now, cfg.GoogleDiscoveryURL)
 	}
 	if cfg.DiscordClientID != "" {
 		s.providers[ProviderDiscord] = newDiscordProvider(cfg.DiscordClientID, cfg.DiscordClientSecret,
@@ -120,12 +176,8 @@ func NewService(cfg Config, users UserStore, logger *slog.Logger) (*Service, err
 
 // newServiceWithProviders builds a service around explicit provider
 // instances; it is used by tests to inject fakes.
-func newServiceWithProviders(providers map[string]provider, users UserStore, cookieSecret string, refreshInterval time.Duration, now func() time.Time, logger *slog.Logger) (*Service, error) {
-	s, err := NewService(Config{
-		CookieSecret:    cookieSecret,
-		RefreshInterval: refreshInterval,
-		Now:             now,
-	}, users, logger)
+func newServiceWithProviders(providers map[string]provider, accounts AccountStore, tokens RefreshTokenStore, cookieSecret string, now func() time.Time, logger *slog.Logger) (*Service, error) {
+	s, err := NewService(Config{CookieSecret: cookieSecret, Now: now}, accounts, tokens, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -165,24 +217,49 @@ func (s *Service) Enabled(name string) bool {
 }
 
 // LoginTx is the encrypted OAuth transaction kept in the short-lived
-// transaction cookie between the login redirect and the callback.
+// transaction cookie between the login/link redirect and the callback.
 type LoginTx struct {
 	Provider  string `json:"provider"`
 	State     string `json:"state"`
 	Verifier  string `json:"verifier"`
-	Nonce     string `json:"nonce,omitempty"` // Google OIDC only
+	Nonce     string `json:"nonce,omitempty"`   // Google OIDC only
+	Intent    string `json:"intent"`            // IntentLogin or IntentLink
+	UserID    int64  `json:"user_id,omitempty"` // link intent only
 	ReturnTo  string `json:"return_to"`
 	CreatedAt int64  `json:"created_at"`
 }
 
-// BeginLogin creates the encrypted transaction cookie and returns the
-// provider authorization URL to redirect the browser to.
+// BeginLogin creates the encrypted transaction cookie for an unauthenticated
+// login and returns the provider authorization URL to redirect the browser
+// to.
 func (s *Service) BeginLogin(ctx context.Context, providerName, returnTo string) (string, *http.Cookie, error) {
-	p, err := s.provider(providerName)
+	returnTo, err := domain.ValidateReturnTo(returnTo)
 	if err != nil {
 		return "", nil, err
 	}
-	returnTo, err = domain.ValidateReturnTo(returnTo)
+	return s.beginFlow(providerName, LoginTx{Intent: IntentLogin, ReturnTo: returnTo})
+}
+
+// BeginLink creates the encrypted transaction cookie for linking an
+// external identity to an authenticated account. The callback for a link
+// transaction redirects to the account page, never to a provider-chosen
+// path.
+func (s *Service) BeginLink(ctx context.Context, userID int64, providerName string) (string, *http.Cookie, error) {
+	if userID <= 0 {
+		return "", nil, ErrUserNotFound
+	}
+	return s.beginFlow(providerName, LoginTx{
+		Intent:   IntentLink,
+		UserID:   userID,
+		ReturnTo: "/account",
+	})
+}
+
+// beginFlow is the shared start of both flows: it validates the provider,
+// generates state/verifier/nonce, seals the transaction cookie, and builds
+// the provider authorization URL.
+func (s *Service) beginFlow(providerName string, tx LoginTx) (string, *http.Cookie, error) {
+	p, err := s.provider(providerName)
 	if err != nil {
 		return "", nil, err
 	}
@@ -201,14 +278,12 @@ func (s *Service) BeginLogin(ctx context.Context, providerName, returnTo string)
 			return "", nil, err
 		}
 	}
-	tx := LoginTx{
-		Provider:  providerName,
-		State:     state,
-		Verifier:  verifier,
-		Nonce:     nonce,
-		ReturnTo:  returnTo,
-		CreatedAt: s.now().Unix(),
-	}
+	tx.Provider = providerName
+	tx.State = state
+	tx.Verifier = verifier
+	tx.Nonce = nonce
+	tx.CreatedAt = s.now().Unix()
+
 	sealed, err := s.sealer.Seal(tx)
 	if err != nil {
 		return "", nil, err
@@ -229,25 +304,28 @@ func (s *Service) BeginLogin(ctx context.Context, providerName, returnTo string)
 	return authURL, cookie, nil
 }
 
-// LoginResult is the outcome of a provider callback.
-type LoginResult struct {
+// CallbackResult is the outcome of a provider callback.
+type CallbackResult struct {
 	// Redirect is the relative path the browser should be sent to.
 	Redirect string
-	// SessionCookie and CSRFCookie are set only on full success; an
-	// unverified account yields neither.
-	SessionCookie *http.Cookie
+	// AccessCookie and RefreshCookie are set only on full success; an
+	// unverified account or a rejected link yields neither.
+	AccessCookie  *http.Cookie
+	RefreshCookie *http.Cookie
 	CSRFCookie    *http.Cookie
 	// ClearCookies always includes the expired transaction cookie.
 	ClearCookies []*http.Cookie
 }
 
-// CompleteLogin validates the provider callback: it verifies the encrypted
-// transaction (state, PKCE verifier, nonce, age), exchanges the code,
-// enforces the provider's verified-account check, upserts the minimal user
-// profile, and issues the encrypted session cookies. Unverified accounts
-// fail with a redirect to /login?error=unverified_account and no cookies.
-func (s *Service) CompleteLogin(ctx context.Context, providerName string, query url.Values, txCookie *http.Cookie) (LoginResult, error) {
-	result := LoginResult{
+// CompleteCallback validates the provider callback: it verifies the
+// encrypted transaction (state, PKCE verifier, nonce, age), exchanges the
+// code, and enforces the provider's verified-account check. Depending on
+// the transaction intent it then either signs the user into (or registers)
+// the associated internal account and issues the internal credential
+// cookies, or attaches the verified external identity to the
+// authenticated account from the transaction.
+func (s *Service) CompleteCallback(ctx context.Context, providerName string, query url.Values, txCookie *http.Cookie) (CallbackResult, error) {
+	result := CallbackResult{
 		ClearCookies: []*http.Cookie{expiredCookie(TxCookieName, s.opts, true)},
 	}
 	p, err := s.provider(providerName)
@@ -256,8 +334,16 @@ func (s *Service) CompleteLogin(ctx context.Context, providerName string, query 
 	}
 
 	// The provider reports user denial (or its own failure) via `error`.
+	// The transaction cookie is still present on provider error
+	// responses, so its intent decides where the browser goes back to.
 	if query.Get("error") != "" {
 		result.Redirect = "/login?error=access_denied"
+		if txCookie != nil && txCookie.Value != "" {
+			var tx LoginTx
+			if s.sealer.Open(txCookie.Value, &tx) == nil && tx.Intent == IntentLink {
+				result.Redirect = "/account?error=access_denied"
+			}
+		}
 		return result, nil
 	}
 
@@ -286,50 +372,152 @@ func (s *Service) CompleteLogin(ctx context.Context, providerName string, query 
 		return result, ErrInvalidState
 	}
 
-	tokens, profile, err := p.ExchangeCode(ctx, code, tx.Verifier, tx.Nonce)
+	// The provider proves the external identity; tokens are discarded
+	// right after the verified profile is extracted.
+	profile, err := p.ExchangeCode(ctx, code, tx.Verifier, tx.Nonce)
 	if err != nil {
 		if errors.Is(err, ErrUnverified) {
-			result.Redirect = "/login?error=unverified_account"
+			if tx.Intent == IntentLink {
+				result.Redirect = "/account?error=unverified_account"
+			} else {
+				result.Redirect = "/login?error=unverified_account"
+			}
 			return result, nil
 		}
 		return result, err
 	}
 
-	user, err := s.users.UpsertUser(ctx, providerName, profile.ProviderUserID, profile.DisplayName, profile.AvatarURL)
-	if err != nil {
-		return result, fmt.Errorf("%w: persist user profile: %v", ErrInternal, err)
+	if tx.Intent == IntentLink {
+		return s.completeLink(ctx, result, tx, providerName, profile)
+	}
+	return s.completeLogin(ctx, result, tx, providerName, profile)
+}
+
+// completeLink attaches a verified external identity to the account stored
+// in the transaction. Every rejection path leaves the database untouched.
+func (s *Service) completeLink(ctx context.Context, result CallbackResult, tx LoginTx, providerName string, profile *Profile) (CallbackResult, error) {
+	// The authenticated account must still exist (the session could have
+	// been deleted while the provider round-trip was in flight).
+	if _, err := s.accounts.GetUserByID(ctx, tx.UserID); err != nil {
+		if errors.Is(err, domain.ErrUserNotFound) {
+			result.Redirect = "/login?error=session_expired"
+			return result, nil
+		}
+		return result, fmt.Errorf("%w: load linking account: %v", ErrInternal, err)
 	}
 
-	payload := sessionPayload{
-		UserID:         user.ID,
-		Provider:       providerName,
-		ProviderUserID: profile.ProviderUserID,
-		DisplayName:    user.DisplayName,
-		AvatarURL:      user.AvatarURL,
-		AccessToken:    tokens.AccessToken,
-		IDToken:        tokens.IDToken,
-		RefreshToken:   tokens.RefreshToken,
-		IssuedAt:       s.now().Unix(),
+	// An external identity belongs to at most one account, ever.
+	if _, err := s.accounts.FindIdentity(ctx, providerName, profile.ProviderUserID); err == nil {
+		result.Redirect = "/account?error=identity_already_linked"
+		return result, nil
+	} else if !errors.Is(err, domain.ErrIdentityNotFound) {
+		return result, fmt.Errorf("%w: look up identity: %v", ErrInternal, err)
 	}
-	if !tokens.ExpiresAt.IsZero() {
-		payload.ExpiresAt = tokens.ExpiresAt.Unix()
+
+	// An account links at most one identity per provider.
+	if _, err := s.accounts.FindUserIdentity(ctx, tx.UserID, providerName); err == nil {
+		result.Redirect = "/account?error=provider_already_linked"
+		return result, nil
+	} else if !errors.Is(err, domain.ErrIdentityNotFound) {
+		return result, fmt.Errorf("%w: look up account identity: %v", ErrInternal, err)
 	}
-	sealed, err := s.sealer.Seal(payload)
+
+	if err := s.accounts.AddIdentity(ctx, tx.UserID, providerName, profile.ProviderUserID); err != nil {
+		if errors.Is(err, domain.ErrConflict) {
+			// Lost a race with a concurrent link of the same identity.
+			result.Redirect = "/account?error=identity_already_linked"
+			return result, nil
+		}
+		return result, fmt.Errorf("%w: link identity: %v", ErrInternal, err)
+	}
+	result.Redirect = "/account?linked=" + url.QueryEscape(providerName)
+	return result, nil
+}
+
+// completeLogin signs the user into the account associated with the
+// external identity, registering a new internal account when the identity
+// is unlinked.
+func (s *Service) completeLogin(ctx context.Context, result CallbackResult, tx LoginTx, providerName string, profile *Profile) (CallbackResult, error) {
+	identity, err := s.accounts.FindIdentity(ctx, providerName, profile.ProviderUserID)
+	switch {
+	case err == nil:
+		user, uerr := s.accounts.GetUserByID(ctx, identity.UserID)
+		if uerr != nil {
+			return result, fmt.Errorf("%w: load linked account: %v", ErrInternal, uerr)
+		}
+		if err := s.issueCredentials(ctx, &result, user.ID); err != nil {
+			return result, err
+		}
+		// Defense in depth: re-validate the stored return path.
+		redirect, verr := domain.ValidateReturnTo(tx.ReturnTo)
+		if verr != nil {
+			redirect = "/"
+		}
+		result.Redirect = redirect
+		return result, nil
+	case !errors.Is(err, domain.ErrIdentityNotFound):
+		return result, fmt.Errorf("%w: look up identity: %v", ErrInternal, err)
+	}
+
+	// Unlinked identity: register a new internal account atomically with
+	// its first identity, using a random combinatorial avatar.
+	avatarCfg, err := avatar.Random()
 	if err != nil {
-		return result, fmt.Errorf("%w: seal session cookie: %v", ErrInternal, err)
+		return result, fmt.Errorf("%w: generate avatar: %v", ErrInternal, err)
 	}
-	result.SessionCookie = &http.Cookie{
-		Name:     SessionCookieName,
-		Value:    sealed,
-		Path:     "/",
-		MaxAge:   int(SessionCookieMaxAge.Seconds()),
-		HttpOnly: true,
-		Secure:   s.opts.secure,
-		SameSite: s.opts.sameSite,
+	avatarJSON, err := avatar.MarshalJSONString(avatarCfg)
+	if err != nil {
+		return result, fmt.Errorf("%w: encode avatar: %v", ErrInternal, err)
 	}
+	user, created, err := s.accounts.CreateUserWithIdentity(ctx, providerName, profile.ProviderUserID,
+		safeDisplayName(providerName, profile.DisplayName), avatarJSON)
+	if err != nil {
+		return result, fmt.Errorf("%w: register account: %v", ErrInternal, err)
+	}
+	if err := s.issueCredentials(ctx, &result, user.ID); err != nil {
+		return result, err
+	}
+	// Newly registered accounts land on the account page (onboarding)
+	// unless the flow carried an explicit return path.
+	if created && tx.ReturnTo == "/" {
+		result.Redirect = "/account?welcome=1"
+		return result, nil
+	}
+	redirect, verr := domain.ValidateReturnTo(tx.ReturnTo)
+	if verr != nil {
+		redirect = "/"
+	}
+	result.Redirect = redirect
+	return result, nil
+}
+
+// safeDisplayName returns the provider-provided name when it passes the
+// account display-name rules, or a provider-specific fallback. Provider
+// names can carry characters the account charset forbids (emoji, angle
+// brackets, excessive length), so they are never trusted blindly.
+func safeDisplayName(providerName, candidate string) string {
+	if name, err := domain.ValidateDisplayName(candidate); err == nil {
+		return name
+	}
+	if providerName == ProviderGoogle {
+		return "Google User"
+	}
+	return "Discord User"
+}
+
+// issueCredentials mints the internal access JWT and a fresh rotating
+// refresh token for the account, plus a double-submit CSRF token, and
+// attaches all three to the callback result.
+func (s *Service) issueCredentials(ctx context.Context, result *CallbackResult, userID int64) error {
+	access, refresh, err := s.issueTokenPair(ctx, userID)
+	if err != nil {
+		return err
+	}
+	result.AccessCookie = access
+	result.RefreshCookie = refresh
 	csrfToken, err := randomToken(32)
 	if err != nil {
-		return result, fmt.Errorf("%w: generate csrf token: %v", ErrInternal, err)
+		return fmt.Errorf("%w: generate csrf token: %v", ErrInternal, err)
 	}
 	// The CSRF cookie is intentionally readable by the web UI so it can be
 	// mirrored into the X-CSRF-Token header (double-submit pattern).
@@ -337,170 +525,295 @@ func (s *Service) CompleteLogin(ctx context.Context, providerName string, query 
 		Name:     CSRFCookieName,
 		Value:    csrfToken,
 		Path:     "/",
-		MaxAge:   int(SessionCookieMaxAge.Seconds()),
+		MaxAge:   int(s.refreshTTL.Seconds()),
 		HttpOnly: false,
 		Secure:   s.opts.secure,
 		SameSite: s.opts.sameSite,
 	}
-
-	// Defense in depth: re-validate the stored return path.
-	redirect, err := domain.ValidateReturnTo(tx.ReturnTo)
-	if err != nil {
-		redirect = "/"
-	}
-	result.Redirect = redirect
-	return result, nil
+	return nil
 }
 
-// sessionPayload is the encrypted content of the auth session cookie: the
-// provider identity, tokens, and expiry metadata that make up the entire
-// stateless session.
-type sessionPayload struct {
-	UserID         int64  `json:"uid"`
-	Provider       string `json:"provider"`
-	ProviderUserID string `json:"provider_user_id"`
-	DisplayName    string `json:"display_name"`
-	AvatarURL      string `json:"avatar_url,omitempty"`
-	AccessToken    string `json:"access_token,omitempty"`
-	IDToken        string `json:"id_token,omitempty"`
-	RefreshToken   string `json:"refresh_token,omitempty"`
-	ExpiresAt      int64  `json:"expires_at,omitempty"`
-	IssuedAt       int64  `json:"issued_at"`
-}
-
-// Session is the authenticated state derived from the session cookie. It
-// exposes only the minimal profile; provider tokens stay internal to the
-// auth package and are never rendered or logged.
-type Session struct {
-	UserID         int64
-	Provider       string
-	ProviderUserID string
-	DisplayName    string
-	AvatarURL      string
-}
-
-// Authenticate decrypts and validates the session cookie. Expired or stale
-// credentials are refreshed transparently using the refresh token, and the
-// encrypted cookie is rotated when new tokens are issued. When the grant
-// was revoked or expired at the provider, or no valid session exists, it
-// returns ErrUnauthenticated and callers must clear the auth cookies.
-func (s *Service) Authenticate(ctx context.Context, r *http.Request) (*Session, *http.Cookie, error) {
-	cookie, err := r.Cookie(SessionCookieName)
-	if err != nil || cookie.Value == "" {
-		return nil, nil, ErrUnauthenticated
-	}
-	var payload sessionPayload
-	if err := s.sealer.Open(cookie.Value, &payload); err != nil {
-		return nil, nil, ErrUnauthenticated
-	}
-	p, err := s.provider(payload.Provider)
-	if err != nil {
-		return nil, nil, ErrUnauthenticated
-	}
-	tokens := &Tokens{
-		AccessToken:  payload.AccessToken,
-		IDToken:      payload.IDToken,
-		RefreshToken: payload.RefreshToken,
-	}
-	if payload.ExpiresAt > 0 {
-		tokens.ExpiresAt = time.Unix(payload.ExpiresAt, 0)
-	}
-	session := sessionFromPayload(&payload)
-
+// issueTokenPair signs a fresh access JWT and creates a new opaque refresh
+// token (stored hashed), returning both cookies.
+func (s *Service) issueTokenPair(ctx context.Context, userID int64) (*http.Cookie, *http.Cookie, error) {
 	now := s.now()
-	needRefresh := false
-	if err := p.SessionValid(ctx, tokens, now); err != nil {
-		needRefresh = true
-	} else if payload.ExpiresAt > 0 && time.Unix(payload.ExpiresAt, 0).Before(now.Add(s.refreshMargin)) {
-		needRefresh = true
-	} else if s.refreshInterval > 0 && payload.RefreshToken != "" &&
-		time.Unix(payload.IssuedAt, 0).Before(now.Add(-s.refreshInterval)) {
-		needRefresh = true
-	}
-
-	if !needRefresh {
-		return session, nil, nil
-	}
-	if payload.RefreshToken == "" {
-		return nil, nil, ErrUnauthenticated
-	}
-	newTokens, err := p.Refresh(ctx, payload.RefreshToken)
+	accessToken, err := s.signer.Sign(userID, now, s.accessTTL)
 	if err != nil {
-		// The grant was revoked or expired at the provider: fail cleanly.
-		return nil, nil, ErrUnauthenticated
+		return nil, nil, fmt.Errorf("%w: sign access token: %v", ErrInternal, err)
 	}
-	// Merge the refreshed tokens and rotate the encrypted cookie.
-	if newTokens.AccessToken != "" {
-		payload.AccessToken = newTokens.AccessToken
-	}
-	if newTokens.IDToken != "" {
-		payload.IDToken = newTokens.IDToken
-	}
-	if newTokens.RefreshToken != "" {
-		payload.RefreshToken = newTokens.RefreshToken
-	}
-	if !newTokens.ExpiresAt.IsZero() {
-		payload.ExpiresAt = newTokens.ExpiresAt.Unix()
-	}
-	payload.IssuedAt = now.Unix()
-	sealed, err := s.sealer.Seal(payload)
+	refreshToken, err := randomToken(32)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: seal rotated session cookie: %v", ErrInternal, err)
+		return nil, nil, fmt.Errorf("%w: generate refresh token: %v", ErrInternal, err)
 	}
-	rotated := &http.Cookie{
-		Name:     SessionCookieName,
-		Value:    sealed,
+	if err := s.tokens.CreateRefreshToken(ctx, userID, HashRefreshToken(refreshToken),
+		now.Add(s.refreshTTL)); err != nil {
+		return nil, nil, fmt.Errorf("%w: store refresh token: %v", ErrInternal, err)
+	}
+	access := &http.Cookie{
+		Name:     AccessTokenCookieName,
+		Value:    accessToken,
 		Path:     "/",
-		MaxAge:   int(SessionCookieMaxAge.Seconds()),
+		MaxAge:   int(s.accessTTL.Seconds()),
 		HttpOnly: true,
 		Secure:   s.opts.secure,
 		SameSite: s.opts.sameSite,
 	}
-	return sessionFromPayload(&payload), rotated, nil
+	refresh := &http.Cookie{
+		Name:     RefreshTokenCookieName,
+		Value:    refreshToken,
+		Path:     "/",
+		MaxAge:   int(s.refreshTTL.Seconds()),
+		HttpOnly: true,
+		Secure:   s.opts.secure,
+		SameSite: s.opts.sameSite,
+	}
+	return access, refresh, nil
 }
 
-// sessionFromPayload maps the encrypted payload onto a Session.
-func sessionFromPayload(p *sessionPayload) *Session {
-	return &Session{
-		UserID:         p.UserID,
-		Provider:       p.Provider,
-		ProviderUserID: p.ProviderUserID,
-		DisplayName:    p.DisplayName,
-		AvatarURL:      p.AvatarURL,
+// Session is the authenticated state derived from the internal credentials.
+// It carries only the internal user ID; the profile is loaded on demand so
+// edits are always reflected immediately.
+type Session struct {
+	UserID int64
+}
+
+// Authenticate validates the internal credentials of a request. A valid,
+// unexpired access JWT authenticates the request on its own. When the
+// access JWT is missing, expired, or invalid and a valid, unrevoked,
+// unexpired refresh token is present, the refresh token is rotated (the
+// old row is revoked, a new one is issued) and both cookies are returned
+// for the caller to set, continuing the request transparently. Revoked,
+// expired, or unknown refresh tokens yield ErrUnauthenticated and callers
+// must clear the auth cookies.
+func (s *Service) Authenticate(ctx context.Context, r *http.Request) (*Session, []*http.Cookie, error) {
+	if cookie, err := r.Cookie(AccessTokenCookieName); err == nil && cookie.Value != "" {
+		userID, err := s.signer.Verify(cookie.Value, s.now())
+		if err == nil {
+			return &Session{UserID: userID}, nil, nil
+		}
+		// Expired or tampered: fall through to refresh rotation.
 	}
+	cookie, err := r.Cookie(RefreshTokenCookieName)
+	if err != nil || cookie.Value == "" {
+		return nil, nil, ErrUnauthenticated
+	}
+	userID, err := s.tokens.ConsumeRefreshToken(ctx, HashRefreshToken(cookie.Value), s.now())
+	if err != nil {
+		if errors.Is(err, domain.ErrTokenInvalid) {
+			return nil, nil, ErrUnauthenticated
+		}
+		return nil, nil, fmt.Errorf("%w: consume refresh token: %v", ErrInternal, err)
+	}
+	// The old refresh token is now revoked; rotate by issuing a fresh
+	// pair and handing both cookies back for this very request.
+	access, refresh, err := s.issueTokenPair(ctx, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &Session{UserID: userID}, []*http.Cookie{access, refresh}, nil
+}
+
+// UserActive reports whether the internal account still exists. The auth
+// middleware calls it after every successful JWT validation so account
+// deletion invalidates sessions immediately, even while an access JWT is
+// technically unexpired.
+func (s *Service) UserActive(ctx context.Context, userID int64) error {
+	_, err := s.accounts.GetUserByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, domain.ErrUserNotFound) {
+			return ErrUnauthenticated
+		}
+		return fmt.Errorf("%w: load user: %v", ErrInternal, err)
+	}
+	return nil
 }
 
 // ClearCookies returns the cookies that remove all auth state. They are
 // applied on logout and on any authentication failure.
 func (s *Service) ClearCookies() []*http.Cookie {
 	return []*http.Cookie{
-		expiredCookie(SessionCookieName, s.opts, true),
+		expiredCookie(AccessTokenCookieName, s.opts, true),
+		expiredCookie(RefreshTokenCookieName, s.opts, true),
 		expiredCookie(CSRFCookieName, s.opts, false),
 	}
 }
 
-// Logout performs a best-effort revocation of the session's tokens at the
-// provider (failures never block logout) and returns the cookies to clear.
+// Logout revokes the current refresh token in the database (best effort:
+// a revocation failure is logged, never leaks the token, and never blocks
+// clearing the browser's cookies) and returns the cookies to clear.
 func (s *Service) Logout(ctx context.Context, r *http.Request) ([]*http.Cookie, error) {
-	if cookie, err := r.Cookie(SessionCookieName); err == nil && cookie.Value != "" {
-		var payload sessionPayload
-		if err := s.sealer.Open(cookie.Value, &payload); err == nil {
-			if p, err := s.provider(payload.Provider); err == nil {
-				token := payload.AccessToken
-				if token == "" {
-					token = payload.RefreshToken
-				}
-				revokeCtx, cancel := context.WithTimeout(ctx, revokeTimeout)
-				defer cancel()
-				if err := p.Revoke(revokeCtx, token); err != nil {
-					// Best effort: log the failure class, never the token.
-					s.logger.Warn("token_revocation_failed",
-						"provider", payload.Provider, "error", err)
-				}
-			}
+	if cookie, err := r.Cookie(RefreshTokenCookieName); err == nil && cookie.Value != "" {
+		if err := s.tokens.RevokeRefreshToken(ctx, HashRefreshToken(cookie.Value)); err != nil {
+			// Best effort: log the failure class, never the token.
+			s.logger.Warn("refresh_token_revocation_failed", "error", err)
 		}
 	}
 	return s.ClearCookies(), nil
+}
+
+// ProfileView is the caller-facing account profile: the editable display
+// name, the validated avatar configuration, and the linked providers.
+type ProfileView struct {
+	UserID          int64
+	DisplayName     string
+	AvatarConfig    avatar.Config
+	LinkedProviders []string
+}
+
+// Profile loads the current profile of an account.
+func (s *Service) Profile(ctx context.Context, userID int64) (*ProfileView, error) {
+	user, err := s.accounts.GetUserByID(ctx, userID)
+	if err != nil {
+		return nil, mapStoreError(err)
+	}
+	identities, err := s.accounts.ListIdentities(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: list identities: %v", ErrInternal, err)
+	}
+	return buildProfileView(user, identities), nil
+}
+
+// UpdateProfile validates and persists the editable profile fields, then
+// returns the refreshed profile.
+func (s *Service) UpdateProfile(ctx context.Context, userID int64, displayName string, avatarCfg avatar.Config) (*ProfileView, error) {
+	name, err := domain.ValidateDisplayName(displayName)
+	if err != nil {
+		return nil, err
+	}
+	if err := avatar.Validate(avatarCfg); err != nil {
+		return nil, err
+	}
+	encoded, err := avatar.MarshalJSONString(avatarCfg)
+	if err != nil {
+		return nil, fmt.Errorf("%w: encode avatar: %v", ErrInternal, err)
+	}
+	user, err := s.accounts.UpdateUserProfile(ctx, userID, name, encoded)
+	if err != nil {
+		return nil, mapStoreError(err)
+	}
+	identities, err := s.accounts.ListIdentities(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: list identities: %v", ErrInternal, err)
+	}
+	return buildProfileView(user, identities), nil
+}
+
+// DeleteAccount removes the account; the database cascades remove its
+// identities and refresh tokens. The caller is responsible for clearing
+// the auth cookies.
+func (s *Service) DeleteAccount(ctx context.Context, userID int64) error {
+	if err := s.accounts.DeleteUser(ctx, userID); err != nil {
+		return mapStoreError(err)
+	}
+	return nil
+}
+
+// LinkProvider attaches a verified external identity to an account. It
+// rejects when the identity is already linked to any account
+// (ErrIdentityAlreadyLinked) or when the account already links the
+// provider (ErrProviderAlreadyLinked). The database UNIQUE constraints
+// remain the final guard against races.
+func (s *Service) LinkProvider(ctx context.Context, userID int64, providerName, providerUserID string) error {
+	if err := domain.ValidateProvider(providerName); err != nil {
+		return ErrUnknownProvider
+	}
+	if _, err := s.accounts.FindIdentity(ctx, providerName, providerUserID); err == nil {
+		return ErrIdentityAlreadyLinked
+	} else if !errors.Is(err, domain.ErrIdentityNotFound) {
+		return fmt.Errorf("%w: look up identity: %v", ErrInternal, err)
+	}
+	if _, err := s.accounts.FindUserIdentity(ctx, userID, providerName); err == nil {
+		return ErrProviderAlreadyLinked
+	} else if !errors.Is(err, domain.ErrIdentityNotFound) {
+		return fmt.Errorf("%w: look up account identity: %v", ErrInternal, err)
+	}
+	if err := s.accounts.AddIdentity(ctx, userID, providerName, providerUserID); err != nil {
+		if errors.Is(err, domain.ErrConflict) {
+			return ErrIdentityAlreadyLinked
+		}
+		return fmt.Errorf("%w: link identity: %v", ErrInternal, err)
+	}
+	return nil
+}
+
+// UnlinkProvider removes one provider identity from an account. Removing
+// the last remaining identity is rejected with ErrLastIdentity so accounts
+// can never be orphaned.
+func (s *Service) UnlinkProvider(ctx context.Context, userID int64, providerName string) error {
+	if err := domain.ValidateProvider(providerName); err != nil {
+		return ErrUnknownProvider
+	}
+	identities, err := s.accounts.ListIdentities(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("%w: list identities: %v", ErrInternal, err)
+	}
+	found := false
+	for _, identity := range identities {
+		if identity.Provider == providerName {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return domain.ErrIdentityNotFound
+	}
+	if len(identities) <= 1 {
+		return ErrLastIdentity
+	}
+	if err := s.accounts.RemoveIdentity(ctx, userID, providerName); err != nil {
+		if errors.Is(err, domain.ErrIdentityNotFound) {
+			return domain.ErrIdentityNotFound
+		}
+		return fmt.Errorf("%w: unlink identity: %v", ErrInternal, err)
+	}
+	return nil
+}
+
+// UserAvatarConfig loads the stored combinatorial avatar of an account.
+// A corrupt stored configuration degrades to the default avatar instead of
+// breaking the endpoint.
+func (s *Service) UserAvatarConfig(ctx context.Context, userID int64) (avatar.Config, error) {
+	user, err := s.accounts.GetUserByID(ctx, userID)
+	if err != nil {
+		return avatar.Config{}, mapStoreError(err)
+	}
+	cfg, err := avatar.ParseJSON([]byte(user.AvatarConfig))
+	if err != nil {
+		s.logger.Warn("avatar_config_invalid", "user_id", userID, "error", err)
+		return avatar.Default(), nil
+	}
+	return cfg, nil
+}
+
+// buildProfileView assembles the caller-facing profile, decoding the stored
+// avatar configuration (a corrupt value degrades to the default).
+func buildProfileView(user *domain.User, identities []domain.UserIdentity) *ProfileView {
+	cfg, err := avatar.ParseJSON([]byte(user.AvatarConfig))
+	if err != nil {
+		cfg = avatar.Default()
+	}
+	providers := make([]string, 0, len(identities))
+	for _, identity := range identities {
+		providers = append(providers, identity.Provider)
+	}
+	return &ProfileView{
+		UserID:          user.ID,
+		DisplayName:     user.DisplayName,
+		AvatarConfig:    cfg,
+		LinkedProviders: providers,
+	}
+}
+
+// mapStoreError translates storage sentinels onto auth sentinels.
+func mapStoreError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, domain.ErrUserNotFound):
+		return ErrUserNotFound
+	default:
+		return fmt.Errorf("%w: %v", ErrInternal, err)
+	}
 }
 
 // expiredCookie builds a cookie that immediately deletes its counterpart.

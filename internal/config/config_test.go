@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestLoadDefaults(t *testing.T) {
@@ -18,7 +17,6 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("AUTH_COOKIE_SECRET", "")
 	t.Setenv("COOKIE_SECURE", "")
 	t.Setenv("COOKIE_SAMESITE", "")
-	t.Setenv("AUTH_REFRESH_INTERVAL", "")
 	t.Setenv("APP_ENV", "")
 
 	cfg, err := Load()
@@ -52,9 +50,6 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.CookieSameSite != "Lax" {
 		t.Errorf("CookieSameSite = %q, want Lax", cfg.CookieSameSite)
-	}
-	if cfg.AuthRefreshInterval != 30*time.Minute {
-		t.Errorf("AuthRefreshInterval = %v, want 30m", cfg.AuthRefreshInterval)
 	}
 }
 
@@ -117,34 +112,6 @@ func TestLoadCookieSecureOverride(t *testing.T) {
 	}
 }
 
-func TestLoadRefreshInterval(t *testing.T) {
-	t.Setenv("APP_ENV", "development")
-	t.Setenv("SESSION_SECRET", "test-secret")
-
-	t.Setenv("AUTH_REFRESH_INTERVAL", "45m")
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load() returned error: %v", err)
-	}
-	if cfg.AuthRefreshInterval != 45*time.Minute {
-		t.Errorf("AuthRefreshInterval = %v, want 45m", cfg.AuthRefreshInterval)
-	}
-
-	t.Setenv("AUTH_REFRESH_INTERVAL", "0s")
-	cfg, err = Load()
-	if err != nil {
-		t.Fatalf("Load(0s) returned error: %v", err)
-	}
-	if cfg.AuthRefreshInterval != 0 {
-		t.Errorf("AuthRefreshInterval = %v, want 0 (disabled)", cfg.AuthRefreshInterval)
-	}
-
-	t.Setenv("AUTH_REFRESH_INTERVAL", "garbage")
-	if _, err := Load(); err == nil {
-		t.Errorf("Load(AUTH_REFRESH_INTERVAL=garbage) = nil, want parse error")
-	}
-}
-
 func TestValidateCookieSameSite(t *testing.T) {
 	cfg := validDevConfig()
 	cfg.CookieSameSite = "Bogus"
@@ -164,12 +131,6 @@ func TestValidateCookieSameSite(t *testing.T) {
 	cfg.CookieSecure = true
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("Validate(SameSite=None, secure) = %v, want nil", err)
-	}
-
-	cfg = validDevConfig()
-	cfg.AuthRefreshInterval = -time.Second
-	if err := cfg.Validate(); err == nil {
-		t.Errorf("Validate(negative refresh interval) = nil, want error")
 	}
 }
 

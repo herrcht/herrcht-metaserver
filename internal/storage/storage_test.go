@@ -2,16 +2,18 @@ package storage
 
 import (
 	"context"
-	"database/sql"
 	"path/filepath"
 	"testing"
 )
 
 // expectedTables lists the tables present after all migrations on every
 // driver. The `sessions` table was removed by migration 002 (stateless
-// auth): sessions live exclusively in encrypted HTTP-only cookies.
+// auth), and migration 003 restructured `users` into internal accounts
+// with separate user_identities and refresh_tokens tables.
 var expectedTables = []string{
 	"users",
+	"user_identities",
+	"refresh_tokens",
 	"servers",
 	"server_votes",
 	"server_comments",
@@ -56,18 +58,21 @@ func TestUsersSchemaMinimal(t *testing.T) {
 	db := openTestDB(t)
 	columns := userColumns(t, db)
 	wantColumns := map[string]bool{
-		"id": true, "provider": true, "provider_user_id": true,
-		"display_name": true, "avatar_url": true,
+		"id": true, "display_name": true, "avatar_config": true,
 		"created_at": true, "updated_at": true,
 	}
 	for name := range columns {
 		if !wantColumns[name] {
-			t.Errorf("unexpected users column %q (no admin flags, emails, or tokens allowed)", name)
+			t.Errorf("unexpected users column %q (no provider columns, admin flags, emails, or tokens allowed)", name)
 		}
 		delete(wantColumns, name)
 	}
 	for name := range wantColumns {
 		t.Errorf("users column %q is missing", name)
+	}
+	// External identities and avatar URLs must not live on users anymore.
+	if columns["provider"] || columns["provider_user_id"] || columns["avatar_url"] {
+		t.Errorf("users still carries provider/avatar_url columns; migration 003 must move them out")
 	}
 }
 
@@ -101,7 +106,14 @@ func TestMigrateFromLegacySchema(t *testing.T) {
 	ctx := context.Background()
 
 	// Drop the tables migration 002 expects to transform and recreate
-	// them in their legacy shape.
+	// them in their legacy shape. The 003 tables are dropped as well so
+	// migrations 002 and 003 replay cleanly.
+	if _, err := db.ExecContext(ctx, `DROP TABLE refresh_tokens`); err != nil {
+		t.Fatalf("drop refresh_tokens: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `DROP TABLE user_identities`); err != nil {
+		t.Fatalf("drop user_identities: %v", err)
+	}
 	if _, err := db.ExecContext(ctx, `DROP TABLE server_comments`); err != nil {
 		t.Fatalf("drop server_comments: %v", err)
 	}
@@ -114,8 +126,10 @@ func TestMigrateFromLegacySchema(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `DROP TABLE users`); err != nil {
 		t.Fatalf("drop users: %v", err)
 	}
-	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version = 2`); err != nil {
-		t.Fatalf("delete migration 2 record: %v", err)
+	// Versions 2 and 3 must be replayed: the database is rewound to the
+	// pre-002 state.
+	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version >= 2`); err != nil {
+		t.Fatalf("delete migration records: %v", err)
 	}
 	legacy := `
 		CREATE TABLE users (
@@ -177,30 +191,33 @@ func TestMigrateFromLegacySchema(t *testing.T) {
 	if tableExists(t, db, "sessions") {
 		t.Errorf("sessions table survived migration 002")
 	}
-	// The legacy row must have been migrated onto the new schema.
+	// The legacy row must have been migrated onto the internal-account
+	// schema (migration 003 runs right after 002 on this path).
 	var (
-		providerUserID string
-		displayName    string
-		avatar         sql.NullString
-		updatedAt      string
+		userID       int64
+		displayName  string
+		avatarConfig string
 	)
-	err := db.QueryRow(`SELECT provider_user_id, display_name, avatar_url, updated_at
-		FROM users WHERE provider = 'google' AND provider_user_id = 'legacy-subject'`).
-		Scan(&providerUserID, &displayName, &avatar, &updatedAt)
+	err := db.QueryRow(`SELECT id, display_name, avatar_config FROM users WHERE id = 1`).
+		Scan(&userID, &displayName, &avatarConfig)
 	if err != nil {
 		t.Fatalf("query migrated user: %v", err)
-	}
-	if providerUserID != "legacy-subject" {
-		t.Errorf("provider_user_id = %q, want the migrated subject ID", providerUserID)
 	}
 	if displayName != "Legacy User" {
 		t.Errorf("display_name = %q, want %q", displayName, "Legacy User")
 	}
-	if avatar.Valid {
-		t.Errorf("avatar_url = %q, want NULL (empty legacy avatars normalize to NULL)", avatar.String)
+	if avatarConfig != `{"background":"aurora","head":"circle","eyes":"happy","mouth":"smile","headgear":"none","accent":"teal"}` {
+		t.Errorf("avatar_config = %q, want the default catalog configuration", avatarConfig)
 	}
-	if updatedAt == "" {
-		t.Errorf("updated_at is empty after migration")
+	// The legacy provider identity must have become a user_identities row.
+	var identityProvider, identitySubject string
+	err = db.QueryRow(`SELECT provider, provider_user_id FROM user_identities WHERE user_id = 1`).
+		Scan(&identityProvider, &identitySubject)
+	if err != nil {
+		t.Fatalf("query migrated identity: %v", err)
+	}
+	if identityProvider != "google" || identitySubject != "legacy-subject" {
+		t.Errorf("identity = (%q, %q), want (google, legacy-subject)", identityProvider, identitySubject)
 	}
 	// The is_admin column must be gone.
 	if userColumns(t, db)["is_admin"] {
@@ -210,6 +227,92 @@ func TestMigrateFromLegacySchema(t *testing.T) {
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO servers (owner_id, name, base_url) VALUES (1, 'Test Server', 'https://play.example.com')`); err != nil {
 		t.Errorf("insert server after migration: %v", err)
+	}
+}
+
+func TestMigrateFromStatelessAuthSchema(t *testing.T) {
+	// Simulate a database created before migration 003: the stateless-auth
+	// users table (provider, provider_user_id, display_name, avatar_url),
+	// no user_identities/refresh_tokens tables, and version 2 recorded in
+	// schema_migrations.
+	db := openTestDB(t)
+	ctx := context.Background()
+
+	if _, err := db.ExecContext(ctx, `DROP TABLE refresh_tokens`); err != nil {
+		t.Fatalf("drop refresh_tokens: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `DROP TABLE user_identities`); err != nil {
+		t.Fatalf("drop user_identities: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `DROP TABLE users`); err != nil {
+		t.Fatalf("drop users: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version = 3`); err != nil {
+		t.Fatalf("delete migration 3 record: %v", err)
+	}
+	legacy := `
+		CREATE TABLE users (
+			id               INTEGER PRIMARY KEY AUTOINCREMENT,
+			provider         TEXT NOT NULL CHECK (provider IN ('google', 'discord')),
+			provider_user_id TEXT NOT NULL,
+			display_name     TEXT NOT NULL DEFAULT '',
+			avatar_url       TEXT,
+			created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+			updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+			UNIQUE (provider, provider_user_id)
+		);
+		INSERT INTO users (provider, provider_user_id, display_name, avatar_url)
+		    VALUES ('google', 'stateless-sub-1', 'Ada Lovelace', 'https://example.com/avatar.png');
+		INSERT INTO users (provider, provider_user_id, display_name, avatar_url)
+		    VALUES ('discord', 'stateless-sub-2', '', NULL);
+	`
+	if _, err := db.ExecContext(ctx, legacy); err != nil {
+		t.Fatalf("create legacy schema: %v", err)
+	}
+
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate() from stateless-auth schema returned error: %v", err)
+	}
+
+	// Both legacy rows survive with normalized display names and a valid
+	// default avatar configuration.
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&count); err != nil {
+		t.Fatalf("count users: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("users = %d, want 2", count)
+	}
+	var displayName, avatarConfig string
+	if err := db.QueryRow(`SELECT display_name, avatar_config FROM users WHERE id = 2`).
+		Scan(&displayName, &avatarConfig); err != nil {
+		t.Fatalf("query legacy user 2: %v", err)
+	}
+	if displayName != "Explorer" {
+		t.Errorf("empty legacy display_name = %q, want the %q fallback", displayName, "Explorer")
+	}
+	if avatarConfig != `{"background":"aurora","head":"circle","eyes":"happy","mouth":"smile","headgear":"none","accent":"teal"}` {
+		t.Errorf("avatar_config = %q, want the default catalog configuration", avatarConfig)
+	}
+	// The provider columns are gone from users.
+	if userColumns(t, db)["provider"] || userColumns(t, db)["avatar_url"] {
+		t.Errorf("users still carries provider/avatar_url columns after migration 003")
+	}
+	// Each legacy user maps to exactly one identity row.
+	var identityCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM user_identities`).Scan(&identityCount); err != nil {
+		t.Fatalf("count identities: %v", err)
+	}
+	if identityCount != 2 {
+		t.Errorf("user_identities = %d, want 2 (one per legacy user)", identityCount)
+	}
+	var provider, providerUserID string
+	if err := db.QueryRow(`SELECT provider, provider_user_id FROM user_identities WHERE user_id = 1`).
+		Scan(&provider, &providerUserID); err != nil {
+		t.Fatalf("query migrated identity: %v", err)
+	}
+	if provider != "google" || providerUserID != "stateless-sub-1" {
+		t.Errorf("identity = (%q, %q), want (google, stateless-sub-1)", provider, providerUserID)
 	}
 }
 
@@ -225,8 +328,8 @@ func TestMigrateIsIdempotent(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
-	if count != 2 {
-		t.Errorf("schema_migrations rows after repeated Migrate() = %d, want 2 (one per migration)", count)
+	if count != 3 {
+		t.Errorf("schema_migrations rows after repeated Migrate() = %d, want 3 (one per migration)", count)
 	}
 }
 
@@ -295,7 +398,7 @@ func TestVoteValueCheckConstraint(t *testing.T) {
 
 	// Insert a user and a server, then verify the value check constraint.
 	if _, err := db.ExecContext(ctx,
-		`INSERT INTO users (provider, provider_user_id, display_name) VALUES ('google', 'subject-1', 'Tester')`); err != nil {
+		`INSERT INTO users (display_name, avatar_config) VALUES ('Tester', '{}')`); err != nil {
 		t.Fatalf("insert user: %v", err)
 	}
 	if _, err := db.ExecContext(ctx,
@@ -318,21 +421,48 @@ func TestVoteValueCheckConstraint(t *testing.T) {
 	}
 }
 
-func TestUserUniqueProviderSubject(t *testing.T) {
+func TestIdentityUniqueConstraints(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()
 	if _, err := db.ExecContext(ctx,
-		`INSERT INTO users (provider, provider_user_id, display_name) VALUES ('discord', 'abc', 'A')`); err != nil {
+		`INSERT INTO users (id, display_name, avatar_config) VALUES (1, 'A', '{}'), (2, 'B', '{}')`); err != nil {
+		t.Fatalf("insert users: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO user_identities (user_id, provider, provider_user_id) VALUES (1, 'discord', 'abc')`); err != nil {
+		t.Fatalf("insert identity: %v", err)
+	}
+	// An external identity belongs to at most one account, ever.
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO user_identities (user_id, provider, provider_user_id) VALUES (2, 'discord', 'abc')`); err == nil {
+		t.Errorf("duplicate (provider, provider_user_id) link succeeded, want unique violation")
+	}
+	// An account links at most one identity per provider.
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO user_identities (user_id, provider, provider_user_id) VALUES (1, 'discord', 'xyz')`); err == nil {
+		t.Errorf("second discord link for user 1 succeeded, want unique violation")
+	}
+	// The same provider ID under a different provider is allowed.
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO user_identities (user_id, provider, provider_user_id) VALUES (1, 'google', 'abc')`); err != nil {
+		t.Errorf("cross-provider link of same ID: %v", err)
+	}
+}
+
+func TestRefreshTokenHashUnique(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO users (id, display_name, avatar_config) VALUES (1, 'A', '{}')`); err != nil {
 		t.Fatalf("insert user: %v", err)
 	}
 	if _, err := db.ExecContext(ctx,
-		`INSERT INTO users (provider, provider_user_id, display_name) VALUES ('discord', 'abc', 'B')`); err == nil {
-		t.Errorf("duplicate (provider, provider_user_id) insert succeeded, want unique violation")
+		`INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES (1, 'hash-1', '2030-01-01T00:00:00.000Z')`); err != nil {
+		t.Fatalf("insert refresh token: %v", err)
 	}
-	// The same provider ID under a different provider is a distinct user.
 	if _, err := db.ExecContext(ctx,
-		`INSERT INTO users (provider, provider_user_id, display_name) VALUES ('google', 'abc', 'C')`); err != nil {
-		t.Errorf("cross-provider insert of same ID: %v", err)
+		`INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES (1, 'hash-1', '2030-01-01T00:00:00.000Z')`); err == nil {
+		t.Errorf("duplicate token_hash insert succeeded, want unique violation")
 	}
 }
 

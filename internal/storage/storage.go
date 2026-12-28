@@ -79,18 +79,20 @@ func openDB(driver, dsn string) (*sql.DB, error) {
 }
 
 // sqliteDSN prepares a SQLite DSN: ensures the parent directory of file
-// paths exists and enables foreign keys and a busy timeout.
+// paths exists and enables foreign keys and a busy timeout. In-memory
+// databases receive the same pragmas so tests exercise the same cascade
+// behavior as production (note that each pooled ":memory:" connection
+// owns a private database, so in-memory usage must stay sequential).
 func sqliteDSN(dsn string) (string, error) {
-	if dsn == ":memory:" {
-		return dsn, nil
-	}
 	sep := "?"
 	if strings.Contains(dsn, "?") {
 		sep = "&"
 	}
-	if dir := filepath.Dir(dsn); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o750); err != nil {
-			return "", fmt.Errorf("storage: create database directory %q: %w", dir, err)
+	if dsn != ":memory:" {
+		if dir := filepath.Dir(dsn); dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o750); err != nil {
+				return "", fmt.Errorf("storage: create database directory %q: %w", dir, err)
+			}
 		}
 	}
 	return dsn + sep + "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)", nil

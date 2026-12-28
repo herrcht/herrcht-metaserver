@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="csrf-token" content="{{.CSRFToken}}">
+	<title>Account — Herrcht Metaserver</title>
+	<style>
+		:root { color-scheme: light dark; }
+		body { font-family: system-ui, sans-serif; max-width: 44rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.5; }
+		.card { border: 1px solid rgba(128, 128, 128, 0.35); border-radius: 0.5rem; padding: 1.5rem; margin-bottom: 1rem; }
+		.button { display: inline-block; padding: 0.5rem 1rem; border-radius: 0.375rem; border: 1px solid rgba(128, 128, 128, 0.5); background: transparent; color: inherit; text-decoration: none; cursor: pointer; font: inherit; }
+		.button:hover { border-color: currentColor; }
+		.button:disabled { opacity: 0.5; cursor: not-allowed; }
+		.button.danger { border-color: #b91c1c; color: #b91c1c; }
+		.muted { opacity: 0.7; }
+		.error { color: #c0392b; }
+		.success { color: #15803d; }
+		.row { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+		.avatar-preview { width: 6rem; height: 6rem; border-radius: 50%; border: 1px solid rgba(128, 128, 128, 0.35); }
+		.selector-row { margin: 0.75rem 0; }
+		.selector-row .parts { display: flex; flex-wrap: wrap; gap: 0.375rem; margin-top: 0.25rem; }
+		.part { padding: 0.25rem 0.625rem; border-radius: 0.375rem; border: 1px solid rgba(128, 128, 128, 0.5); background: transparent; color: inherit; cursor: pointer; font: inherit; font-size: 0.875rem; }
+		.part[aria-pressed="true"] { border-color: currentColor; background: rgba(128, 128, 128, 0.18); font-weight: 600; }
+		input[type="text"] { padding: 0.5rem; border-radius: 0.375rem; border: 1px solid rgba(128, 128, 128, 0.5); background: transparent; color: inherit; font: inherit; }
+		.identities { list-style: none; padding: 0; }
+		.identities li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.5rem 0; border-bottom: 1px solid rgba(128, 128, 128, 0.2); }
+		.identities li:last-child { border-bottom: none; }
+		label { font-weight: 600; }
+		p { margin: 0.5rem 0; }
+	</style>
+</head>
+<body>
+	<h1>Account</h1>
+	{{if .Message}}
+	<p class="{{if eq .MessageKind "error"}}error{{else}}success{{end}}" role="status">{{.Message}}</p>
+	{{end}}
+
+	<section class="card">
+		<h2>Profile</h2>
+		<div class="row">
+			<img id="avatar-main" class="avatar-preview" src="/api/v1/avatars/{{.UserID}}" alt="Your avatar" width="96" height="96">
+			<form id="name-form" style="flex: 1;">
+				<label for="display-name">Display name</label>
+				<div class="row">
+					<input type="text" id="display-name" name="display_name" value="{{.DisplayName}}" maxlength="40" required>
+					<button class="button" type="submit">Save name</button>
+				</div>
+				<p class="muted" id="name-status"></p>
+			</form>
+		</div>
+	</section>
+
+	<section class="card">
+		<h2>Avatar</h2>
+		<p class="muted">Avatars are generated from a fixed catalog of parts — no uploads, no external images. Pick the parts you like, then save.</p>
+		<div class="row">
+			<img id="avatar-live" class="avatar-preview" alt="Avatar preview" width="96" height="96">
+			<div style="flex: 1;">
+				<div id="avatar-selector"></div>
+				<div class="row">
+					<button class="button" type="button" id="avatar-save">Save avatar</button>
+					<button class="button" type="button" id="avatar-random">Randomize</button>
+					<span class="muted" id="avatar-status"></span>
+				</div>
+			</div>
+		</div>
+	</section>
+
+	<section class="card">
+		<h2>Linked accounts</h2>
+		<p class="muted">Sign in with any linked provider. One account per provider; one link per external account.</p>
+		<ul class="identities">
+			<li>
+				<span><strong>Google</strong> — {{if .GoogleLinked}}linked{{else}}not linked{{end}}</span>
+				<span>
+					{{if .GoogleLinked}}
+					<button class="button" type="button" data-unlink="google" {{if not .CanUnlink}}disabled title="Link another provider first"{{end}}>Unlink</button>
+					{{else if .GoogleEnabled}}
+					<a class="button" href="/api/v1/auth/google/link">Link</a>
+					{{else}}
+					<span class="muted">not configured on this server</span>
+					{{end}}
+				</span>
+			</li>
+			<li>
+				<span><strong>Discord</strong> — {{if .DiscordLinked}}linked{{else}}not linked{{end}}</span>
+				<span>
+					{{if .DiscordLinked}}
+					<button class="button" type="button" data-unlink="discord" {{if not .CanUnlink}}disabled title="Link another provider first"{{end}}>Unlink</button>
+					{{else if .DiscordEnabled}}
+					<a class="button" href="/api/v1/auth/discord/link">Link</a>
+					{{else}}
+					<span class="muted">not configured on this server</span>
+					{{end}}
+				</span>
+			</li>
+		</ul>
+		<p class="muted" id="identity-status"></p>
+	</section>
+
+	<section class="card">
+		<h2>Session</h2>
+		<form id="logout-form">
+			<button class="button" type="submit">Log out</button>
+		</form>
+	</section>
+
+	<section class="card">
+		<h2>Danger zone</h2>
+		<p class="muted">Deleting your account removes your profile, linked providers, and sessions. This cannot be undone.</p>
+		<button class="button danger" type="button" id="delete-account">Delete account</button>
+	</section>
+
+	<p><a href="/">Back to home</a></p>
+
+	<script>
+		var AVATAR_CATALOG = {{.CatalogJSON}};
+		var avatarState = {{.CurrentAvatar}};
+		var csrfToken = document.querySelector('meta[name="csrf-token"]').content;
+
+		function avatarQuery(state) {
+			var params = new URLSearchParams();
+			for (var i = 0; i < AVATAR_CATALOG.length; i++) {
+				var category = AVATAR_CATALOG[i];
+				params.set(category.key, state[category.key] || '');
+			}
+			return params.toString();
+		}
+
+		function updatePreview() {
+			document.getElementById('avatar-live').src = '/api/v1/avatars/preview?' + avatarQuery(avatarState);
+		}
+
+		function renderSelector() {
+			var container = document.getElementById('avatar-selector');
+			container.innerHTML = '';
+			AVATAR_CATALOG.forEach(function (category) {
+				var row = document.createElement('div');
+				row.className = 'selector-row';
+				var label = document.createElement('label');
+				label.textContent = category.label;
+				row.appendChild(label);
+				var parts = document.createElement('div');
+				parts.className = 'parts';
+				category.parts.forEach(function (part) {
+					var button = document.createElement('button');
+					button.type = 'button';
+					button.className = 'part';
+					button.textContent = part.label;
+					button.setAttribute('aria-pressed', String(avatarState[category.key] === part.id));
+					button.addEventListener('click', function () {
+						avatarState[category.key] = part.id;
+						renderSelector();
+						updatePreview();
+					});
+					parts.appendChild(button);
+				});
+				row.appendChild(parts);
+				container.appendChild(row);
+			});
+		}
+
+		function patchAccount(body, statusEl, successText) {
+			return fetch('/api/v1/account', {
+				method: 'PATCH',
+				headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+				credentials: 'same-origin',
+				body: JSON.stringify(body)
+			}).then(function (response) {
+				if (response.ok) {
+					statusEl.textContent = successText;
+					return true;
+				}
+				statusEl.textContent = 'Could not save. Please check the values and try again.';
+				return false;
+			}).catch(function () {
+				statusEl.textContent = 'Network error. Please try again.';
+				return false;
+			});
+		}
+
+		document.getElementById('name-form').addEventListener('submit', function (event) {
+			event.preventDefault();
+			var name = document.getElementById('display-name').value;
+			patchAccount({ display_name: name }, document.getElementById('name-status'), 'Saved.');
+		});
+
+		document.getElementById('avatar-save').addEventListener('click', function () {
+			patchAccount({ avatar_config: avatarState }, document.getElementById('avatar-status'), 'Saved.');
+		});
+
+		document.getElementById('avatar-random').addEventListener('click', function () {
+			AVATAR_CATALOG.forEach(function (category) {
+				var parts = category.parts;
+				avatarState[category.key] = parts[Math.floor(Math.random() * parts.length)].id;
+			});
+			renderSelector();
+			updatePreview();
+		});
+
+		document.querySelectorAll('[data-unlink]').forEach(function (button) {
+			button.addEventListener('click', async function () {
+				var provider = button.getAttribute('data-unlink');
+				var status = document.getElementById('identity-status');
+				try {
+					var response = await fetch('/api/v1/account/identities/' + provider, {
+						method: 'DELETE',
+						headers: { 'X-CSRF-Token': csrfToken },
+						credentials: 'same-origin'
+					});
+					if (response.status === 409) {
+						status.textContent = 'Keep at least one linked provider — link another account first.';
+						return;
+					}
+					if (response.ok) {
+						window.location.reload();
+						return;
+					}
+					status.textContent = 'Could not unlink. Please try again.';
+				} catch (err) {
+					status.textContent = 'Network error. Please try again.';
+				}
+			});
+		});
+
+		document.getElementById('delete-account').addEventListener('click', async function () {
+			if (!window.confirm('Delete your account? This removes your profile, linked providers, and sessions permanently.')) {
+				return;
+			}
+			try {
+				await fetch('/api/v1/account', {
+					method: 'DELETE',
+					headers: { 'X-CSRF-Token': csrfToken },
+					credentials: 'same-origin'
+				});
+			} catch (err) {
+				// Regardless of the network outcome, send the user home.
+			}
+			window.location.href = '/';
+		});
+
+		document.getElementById('logout-form').addEventListener('submit', async function (event) {
+			event.preventDefault();
+			try {
+				await fetch('/api/v1/auth/logout', {
+					method: 'POST',
+					headers: { 'X-CSRF-Token': csrfToken },
+					credentials: 'same-origin'
+				});
+			} catch (err) {
+				// Best effort: the cookies are cleared by the server anyway.
+			}
+			window.location.href = '/';
+		});
+
+		renderSelector();
+		updatePreview();
+	</script>
+</body>
+</html>

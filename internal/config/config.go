@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // EnvName is the set of supported deployment environments.
@@ -53,7 +52,9 @@ type Config struct {
 	// but not yet consumed.
 	AdminAllowlist []string
 	// AuthCookieSecret is the key material used to seal and open the
-	// encrypted HTTP-only authentication cookies (AES-256-GCM via HKDF).
+	// encrypted HTTP-only OAuth transaction cookies (AES-256-GCM via
+	// HKDF) and to derive the HS256 signing key of the internal access
+	// JWTs (purpose-separated HKDF derivations from the same secret).
 	// Sourced from SESSION_SECRET (or AUTH_COOKIE_SECRET as a fallback).
 	// Required in production; generated ephemerally in development when
 	// unset, which invalidates cookies across restarts.
@@ -64,10 +65,6 @@ type Config struct {
 	// CookieSameSite is the SameSite attribute for auth cookies:
 	// "Lax" (default), "Strict", or "None". "None" requires CookieSecure.
 	CookieSameSite string
-	// AuthRefreshInterval is how old an access token may become before a
-	// transparent refresh is attempted while a refresh token is available.
-	// Zero disables proactive refresh; expiry-based refresh always applies.
-	AuthRefreshInterval time.Duration
 	// AppEnv identifies the deployment environment.
 	AppEnv EnvName
 }
@@ -86,11 +83,6 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	refreshInterval, err := time.ParseDuration(getEnv("AUTH_REFRESH_INTERVAL", "30m"))
-	if err != nil {
-		return Config{}, fmt.Errorf("config: AUTH_REFRESH_INTERVAL is not a valid duration (got %q)",
-			getEnv("AUTH_REFRESH_INTERVAL", "30m"))
-	}
 
 	cfg := Config{
 		HTTPAddr:                getEnv("HTTP_ADDR", ":8080"),
@@ -106,7 +98,6 @@ func Load() (Config, error) {
 		AuthCookieSecret:        loadCookieSecret(),
 		CookieSecure:            cookieSecure,
 		CookieSameSite:          getEnv("COOKIE_SAMESITE", "Lax"),
-		AuthRefreshInterval:     refreshInterval,
 		AppEnv:                  EnvName(getEnv("APP_ENV", string(EnvDevelopment))),
 	}
 	if err := cfg.Validate(); err != nil {
@@ -192,9 +183,6 @@ func (c Config) Validate() error {
 	}
 	if c.CookieSameSite == "None" && !c.CookieSecure {
 		return fmt.Errorf("config: COOKIE_SAMESITE \"None\" requires COOKIE_SECURE=true")
-	}
-	if c.AuthRefreshInterval < 0 {
-		return fmt.Errorf("config: AUTH_REFRESH_INTERVAL must not be negative")
 	}
 
 	parsed, err := url.Parse(c.PublicBaseURL)

@@ -1,6 +1,9 @@
-// Package auth implements stateless OIDC/OAuth2 authentication for the
-// herrcht metaserver. Provider tokens never touch the database: sessions
-// live exclusively in encrypted (AES-256-GCM), signed HTTP-only cookies.
+// Package auth implements the internal-account authentication for the
+// herrcht metaserver: OIDC/OAuth2 providers (Google, Discord) prove an
+// external identity exactly once during the callback, and the session is
+// then carried by internal credentials — a short-lived HS256 access JWT
+// and an opaque rotating refresh token stored hashed in the database.
+// Provider tokens never touch the database or the cookies.
 package auth
 
 import (
@@ -10,6 +13,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,10 +24,13 @@ import (
 
 // Cookie names used by the authentication flow.
 const (
-	// SessionCookieName carries the encrypted, stateless auth session.
-	SessionCookieName = "metaserver_session"
+	// AccessTokenCookieName carries the short-lived internal HS256 JWT.
+	AccessTokenCookieName = "metaserver_access"
+	// RefreshTokenCookieName carries the opaque rotating refresh token.
+	// Only its SHA-256 hash is stored server-side.
+	RefreshTokenCookieName = "metaserver_refresh"
 	// TxCookieName carries the short-lived encrypted OAuth transaction
-	// (PKCE verifier, state, nonce, and return path).
+	// (PKCE verifier, state, nonce, intent, and return path).
 	TxCookieName = "metaserver_oauth_tx"
 	// CSRFCookieName carries the double-submit CSRF token. It is
 	// deliberately NOT HttpOnly so the web UI can mirror it into the
@@ -31,10 +38,13 @@ const (
 	CSRFCookieName = "metaserver_csrf"
 )
 
-// Cookie lifetimes.
+// Credential lifetimes.
 const (
-	// SessionCookieMaxAge is the lifetime of the auth session cookie.
-	SessionCookieMaxAge = 30 * 24 * time.Hour
+	// DefaultAccessTokenTTL is the lifetime of the internal access JWT.
+	DefaultAccessTokenTTL = 15 * time.Minute
+	// DefaultRefreshTokenTTL is the lifetime of an opaque refresh token
+	// (and of its cookie). Rotation resets the window on every use.
+	DefaultRefreshTokenTTL = 30 * 24 * time.Hour
 	// TxCookieMaxAge is the lifetime of the OAuth transaction cookie; an
 	// authorization round-trip must complete well within this window.
 	TxCookieMaxAge = 10 * time.Minute
@@ -132,4 +142,12 @@ func randomToken(n int) (string, error) {
 		return "", fmt.Errorf("auth: generate random token: %w", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// HashRefreshToken returns the SHA-256 hex digest of an opaque refresh
+// token. Only this hash is persisted; the plaintext token exists solely in
+// the user's cookie and in flight during rotation.
+func HashRefreshToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }
