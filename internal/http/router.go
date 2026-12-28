@@ -43,6 +43,27 @@ func NewRouter(cfg config.Config, logger *slog.Logger, pinger Pinger, authSvc *a
 			auth.CSRF(csrfOrigins(cfg))(authMW.RequireUser(http.HandlerFunc(accountDeleteHandler(authSvc)))))
 		mux.Handle("DELETE /api/v1/account/identities/{provider}",
 			auth.CSRF(csrfOrigins(cfg))(authMW.RequireUser(http.HandlerFunc(identityUnlinkHandler(authSvc)))))
+
+		// Admin RBAC API: every route requires the session plus the
+		// matching permission; mutations are additionally CSRF-protected.
+		mux.Handle("GET /api/v1/admin/permissions",
+			authMW.RequireUser(authMW.RequirePermission(auth.PermRoleView)(http.HandlerFunc(adminPermissionsHandler(authSvc)))))
+		mux.Handle("GET /api/v1/admin/roles",
+			authMW.RequireUser(authMW.RequirePermission(auth.PermRoleView)(http.HandlerFunc(adminListRolesHandler(authSvc)))))
+		mux.Handle("GET /api/v1/admin/roles/{id}",
+			authMW.RequireUser(authMW.RequirePermission(auth.PermRoleView)(http.HandlerFunc(adminGetRoleHandler(authSvc)))))
+		mux.Handle("POST /api/v1/admin/roles",
+			auth.CSRF(csrfOrigins(cfg))(authMW.RequireUser(authMW.RequirePermission(auth.PermRoleCreate)(http.HandlerFunc(adminCreateRoleHandler(authSvc))))))
+		mux.Handle("PATCH /api/v1/admin/roles/{id}",
+			auth.CSRF(csrfOrigins(cfg))(authMW.RequireUser(authMW.RequirePermission(auth.PermRoleUpdate)(http.HandlerFunc(adminUpdateRoleHandler(authSvc))))))
+		mux.Handle("DELETE /api/v1/admin/roles/{id}",
+			auth.CSRF(csrfOrigins(cfg))(authMW.RequireUser(authMW.RequirePermission(auth.PermRoleDelete)(http.HandlerFunc(adminDeleteRoleHandler(authSvc))))))
+		mux.Handle("GET /api/v1/admin/users",
+			authMW.RequireUser(authMW.RequirePermission(auth.PermUserSearch)(http.HandlerFunc(adminSearchUsersHandler(authSvc)))))
+		mux.Handle("GET /api/v1/admin/users/{id}",
+			authMW.RequireUser(authMW.RequirePermission(auth.PermUserView)(http.HandlerFunc(adminGetUserHandler(authSvc)))))
+		mux.Handle("PUT /api/v1/admin/users/{id}/roles",
+			auth.CSRF(csrfOrigins(cfg))(authMW.RequireUser(authMW.RequirePermission(auth.PermUserAssignRole)(http.HandlerFunc(adminSetUserRolesHandler(authSvc))))))
 	}
 
 	// Combinatorial SVG avatars (public, deterministic, injection-free).

@@ -244,6 +244,7 @@ func newTestRigWithAccessTTL(t *testing.T, accessTTL time.Duration) *testRig {
 
 	google := newFakeOIDC(t)
 	discord := newFakeDiscordAPI(t)
+	accounts := storage.NewAccountRepository(db)
 	svc, err := auth.NewService(auth.Config{
 		GoogleClientID:      "http-test-client",
 		GoogleClientSecret:  "http-test-secret",
@@ -255,7 +256,7 @@ func newTestRigWithAccessTTL(t *testing.T, accessTTL time.Duration) *testRig {
 		AccessTokenTTL:      accessTTL,
 		GoogleDiscoveryURL:  google.server.URL + "/.well-known/openid-configuration",
 		DiscordAPIBaseURL:   discord.server.URL,
-	}, storage.NewAccountRepository(db), storage.NewAccountRepository(db), testLogger())
+	}, accounts, accounts, storage.NewRBACRepository(db), testLogger())
 	if err != nil {
 		t.Fatalf("auth.NewService() returned error: %v", err)
 	}
@@ -449,9 +450,10 @@ func TestLoginEndpointUnconfiguredProvider(t *testing.T) {
 		t.Fatalf("storage.Open() returned error: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	accounts := storage.NewAccountRepository(db)
 	svc, err := auth.NewService(auth.Config{
 		CookieSecret: "unconfigured-test-secret-value-32bytes!!",
-	}, storage.NewAccountRepository(db), storage.NewAccountRepository(db), testLogger())
+	}, accounts, accounts, storage.NewRBACRepository(db), testLogger())
 	if err != nil {
 		t.Fatalf("auth.NewService() returned error: %v", err)
 	}

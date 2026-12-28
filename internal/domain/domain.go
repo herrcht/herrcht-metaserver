@@ -44,6 +44,25 @@ var (
 	// ErrInvalidLanguage indicates a language without a registered i18n
 	// catalog.
 	ErrInvalidLanguage = errors.New("domain: invalid language")
+	// ErrRoleNotFound indicates no role matches the given ID or code.
+	ErrRoleNotFound = errors.New("domain: role not found")
+	// ErrRoleCodeExists indicates a role code is already taken.
+	ErrRoleCodeExists = errors.New("domain: role code already exists")
+	// ErrSystemRole indicates a built-in role that cannot be deleted or
+	// have its code renamed.
+	ErrSystemRole = errors.New("domain: system role is protected")
+	// ErrRoleInUse indicates a role is still assigned to users and cannot
+	// be deleted.
+	ErrRoleInUse = errors.New("domain: role is still assigned")
+	// ErrUnknownPermission indicates a permission code outside the fixed
+	// catalog.
+	ErrUnknownPermission = errors.New("domain: unknown permission")
+	// ErrLastAdmin indicates removing the ADMIN role from the last
+	// remaining admin user (anti-lockout).
+	ErrLastAdmin = errors.New("domain: cannot remove the last admin")
+	// ErrProtectedRoleChange indicates a modification that would strip
+	// essential privileges from the ADMIN role.
+	ErrProtectedRoleChange = errors.New("domain: protected role change")
 )
 
 // Supported UI theme modes. The set is fixed (enforced by the database
@@ -108,6 +127,46 @@ type UserIdentity struct {
 	Provider       string
 	ProviderUserID string
 	CreatedAt      time.Time
+}
+
+// Permission is one explicitly enumerated privileged action (e.g.
+// ROLE_VIEW, SERVER_SET_OFFICIAL). Every privileged action in the service
+// is represented by a permission code.
+type Permission struct {
+	Code        string    `json:"code"`
+	Description string    `json:"description"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// Role is a named collection of permissions. System roles (USER,
+// MODERATOR, ADMIN) are protected from deletion and code renames.
+type Role struct {
+	ID          int64     `json:"id"`
+	Code        string    `json:"code"`
+	Name        string    `json:"name"`
+	Description string    `json:"description,omitempty"`
+	IsSystem    bool      `json:"is_system"`
+	Priority    int       `json:"priority"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// RoleDetail is a role enriched with its permission codes and the number
+// of users assigned to it (admin listings).
+type RoleDetail struct {
+	Role
+	Permissions []string `json:"permissions"`
+	UserCount   int      `json:"user_count"`
+}
+
+// UserRole is a global role assignment linking a user to a role.
+type UserRole struct {
+	UserID     int64     `json:"user_id"`
+	RoleID     int64     `json:"role_id"`
+	RoleCode   string    `json:"role_code"`
+	RoleName   string    `json:"role_name"`
+	AssignedBy *int64    `json:"assigned_by,omitempty"`
+	AssignedAt time.Time `json:"assigned_at"`
 }
 
 // Server is a catalog entry discovered and listed by the metaserver.
@@ -184,6 +243,58 @@ func ValidateDisplayName(name string) (string, error) {
 		return "", fmt.Errorf("domain: display name may only contain letters, digits, spaces, and the characters - _ . '")
 	}
 	return name, nil
+}
+
+// Role validation limits.
+const (
+	MaxRoleCodeLength        = 40
+	MaxRoleNameLength        = 80
+	MaxRoleDescriptionLength = 500
+)
+
+// roleCodeRE matches role codes: uppercase snake_case starting with a
+// letter (e.g. USER, MODERATOR, SERVER_MOD).
+var roleCodeRE = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,39}$`)
+
+// ValidateRoleCode normalizes and validates a role code. The offending
+// value is never echoed (caller-controlled input).
+func ValidateRoleCode(code string) (string, error) {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	if !roleCodeRE.MatchString(code) {
+		return "", fmt.Errorf("domain: role code must be 1-%d characters of uppercase letters, digits, and underscores, starting with a letter", MaxRoleCodeLength)
+	}
+	return code, nil
+}
+
+// ValidateRoleName validates a human-readable role name.
+func ValidateRoleName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", fmt.Errorf("domain: role name must not be empty")
+	}
+	if utf8.RuneCountInString(name) > MaxRoleNameLength {
+		return "", fmt.Errorf("domain: role name exceeds %d characters", MaxRoleNameLength)
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("domain: role name must not contain control characters")
+		}
+	}
+	return name, nil
+}
+
+// ValidateRoleDescription validates an optional role description.
+func ValidateRoleDescription(description string) (string, error) {
+	description = strings.TrimSpace(description)
+	if utf8.RuneCountInString(description) > MaxRoleDescriptionLength {
+		return "", fmt.Errorf("domain: role description exceeds %d characters", MaxRoleDescriptionLength)
+	}
+	for _, r := range description {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("domain: role description must not contain control characters")
+		}
+	}
+	return description, nil
 }
 
 // schemaV2LangRE matches the BCP-47 style language codes used as keys in the

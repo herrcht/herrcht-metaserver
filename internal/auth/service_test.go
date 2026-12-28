@@ -206,6 +206,53 @@ func (m *memoryAccounts) RemoveIdentity(_ context.Context, userID int64, provide
 	return domain.ErrIdentityNotFound
 }
 
+// stubPermissions is a no-op PermissionStore for service tests that do
+// not exercise RBAC. RBAC behavior (role CRUD, anti-lockout, permission
+// resolution) is covered end-to-end in the http package tests against the
+// real storage repository.
+type stubPermissions struct{}
+
+func (stubPermissions) ListPermissions(context.Context) ([]domain.Permission, error) {
+	return nil, nil
+}
+func (stubPermissions) ListRolesDetailed(context.Context) ([]domain.RoleDetail, error) {
+	return nil, nil
+}
+func (stubPermissions) GetRole(context.Context, int64) (*domain.Role, error) {
+	return nil, domain.ErrRoleNotFound
+}
+func (stubPermissions) ListRolePermissions(context.Context, int64) ([]string, error) {
+	return nil, nil
+}
+func (stubPermissions) CreateRole(context.Context, string, string, string, int, []string) (*domain.Role, error) {
+	return nil, domain.ErrRoleNotFound
+}
+func (stubPermissions) UpdateRole(context.Context, int64, string, string, int, []string) (*domain.Role, error) {
+	return nil, domain.ErrRoleNotFound
+}
+func (stubPermissions) DeleteRole(context.Context, int64) error { return nil }
+func (stubPermissions) CountRoleUsers(context.Context, int64) (int, error) {
+	return 0, nil
+}
+func (stubPermissions) CountUsersWithRole(context.Context, string) (int, error) {
+	return 0, nil
+}
+func (stubPermissions) ListUserRoles(context.Context, int64) ([]domain.UserRole, error) {
+	return nil, nil
+}
+func (stubPermissions) SetUserRoles(context.Context, int64, []int64, int64) error {
+	return nil
+}
+func (stubPermissions) EffectivePermissions(context.Context, int64) ([]string, error) {
+	return nil, nil
+}
+func (stubPermissions) HasPermission(context.Context, int64, string) (bool, error) {
+	return false, nil
+}
+func (stubPermissions) SearchUsers(context.Context, string, int, int) ([]domain.User, int, error) {
+	return nil, 0, nil
+}
+
 // memoryTokens is an in-memory RefreshTokenStore for service tests.
 type memoryTokens struct {
 	rows map[string]*memoryTokenRow
@@ -271,7 +318,7 @@ func newTestEnv(t *testing.T, providers map[string]provider) *testEnv {
 	clock := newTestClock(baseTestTime)
 	accounts := newMemoryAccounts()
 	tokens := newMemoryTokens()
-	svc, err := newServiceWithProviders(providers, accounts, tokens, testCookieSecret, clock.Now, discardLogger())
+	svc, err := newServiceWithProviders(providers, accounts, tokens, stubPermissions{}, testCookieSecret, clock.Now, discardLogger())
 	if err != nil {
 		t.Fatalf("newServiceWithProviders() returned error: %v", err)
 	}
@@ -1075,13 +1122,16 @@ func TestSafeDisplayName(t *testing.T) {
 }
 
 func TestNewServiceRequiresStores(t *testing.T) {
-	if _, err := NewService(Config{CookieSecret: testCookieSecret}, nil, newMemoryTokens(), discardLogger()); err == nil {
+	if _, err := NewService(Config{CookieSecret: testCookieSecret}, nil, newMemoryTokens(), stubPermissions{}, discardLogger()); err == nil {
 		t.Errorf("NewService(nil accounts) = nil, want error")
 	}
-	if _, err := NewService(Config{CookieSecret: testCookieSecret}, newMemoryAccounts(), nil, discardLogger()); err == nil {
+	if _, err := NewService(Config{CookieSecret: testCookieSecret}, newMemoryAccounts(), nil, stubPermissions{}, discardLogger()); err == nil {
 		t.Errorf("NewService(nil tokens) = nil, want error")
 	}
-	if _, err := NewService(Config{}, newMemoryAccounts(), newMemoryTokens(), discardLogger()); err == nil {
+	if _, err := NewService(Config{CookieSecret: testCookieSecret}, newMemoryAccounts(), newMemoryTokens(), nil, discardLogger()); err == nil {
+		t.Errorf("NewService(nil permissions) = nil, want error")
+	}
+	if _, err := NewService(Config{}, newMemoryAccounts(), newMemoryTokens(), stubPermissions{}, discardLogger()); err == nil {
 		t.Errorf("NewService(empty secret) = nil, want error")
 	}
 }

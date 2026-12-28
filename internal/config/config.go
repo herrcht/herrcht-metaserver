@@ -46,10 +46,10 @@ type Config struct {
 	// client credentials. Empty values disable the provider.
 	OIDCDiscordClientID     string
 	OIDCDiscordClientSecret string
-	// AdminAllowlist lists the OIDC subject IDs granted catalog admin
-	// rights (e.g. managing the `official` flag and moderating content).
-	// RBAC itself is out of scope until a later issue; the value is loaded
-	// but not yet consumed.
+	// AdminAllowlist lists the identities granted the ADMIN role at
+	// startup (RBAC bootstrap). Entries are "provider:subject" (e.g.
+	// "google:10987654321") or a bare subject matched against any
+	// provider; identities that are not registered yet are skipped.
 	AdminAllowlist []string
 	// AuthCookieSecret is the key material used to seal and open the
 	// encrypted HTTP-only OAuth transaction cookies (AES-256-GCM via
