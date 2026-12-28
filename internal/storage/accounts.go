@@ -75,7 +75,7 @@ func isUniqueViolation(err error) bool {
 // GetUserByID loads an internal account by its ID.
 func (r *AccountRepository) GetUserByID(ctx context.Context, id int64) (*domain.User, error) {
 	row := r.db.QueryRowContext(ctx,
-		`SELECT id, display_name, avatar_config, created_at, updated_at
+		`SELECT id, display_name, avatar_config, theme_preference, preferred_language, created_at, updated_at
 		 FROM users WHERE id = ?`, id)
 	user, err := scanUser(row)
 	if err != nil {
@@ -155,18 +155,21 @@ func (r *AccountRepository) CreateUserWithIdentity(ctx context.Context, provider
 	return user, true, nil
 }
 
-// UpdateUserProfile updates the editable profile fields of an account.
-func (r *AccountRepository) UpdateUserProfile(ctx context.Context, id int64, displayName, avatarConfig string) (*domain.User, error) {
+// UpdateUserProfile applies the full editable profile (display name,
+// avatar configuration, theme preference, preferred language) to an
+// account in a single atomic UPDATE.
+func (r *AccountRepository) UpdateUserProfile(ctx context.Context, id int64, profile domain.UserProfile) (*domain.User, error) {
 	var (
 		user    domain.User
 		created any
 		updated any
 	)
 	err := r.db.QueryRowContext(ctx,
-		`UPDATE users SET display_name = ?, avatar_config = ?, updated_at = ?
-		 WHERE id = ? RETURNING id, display_name, avatar_config, created_at, updated_at`,
-		displayName, avatarConfig, ts(time.Now().UTC()), id).
-		Scan(&user.ID, &user.DisplayName, &user.AvatarConfig, &created, &updated)
+		`UPDATE users SET display_name = ?, avatar_config = ?, theme_preference = ?, preferred_language = ?, updated_at = ?
+		 WHERE id = ? RETURNING id, display_name, avatar_config, theme_preference, preferred_language, created_at, updated_at`,
+		profile.DisplayName, profile.AvatarConfig, profile.ThemePreference, profile.PreferredLanguage,
+		ts(time.Now().UTC()), id).
+		Scan(&user.ID, &user.DisplayName, &user.AvatarConfig, &user.ThemePreference, &user.PreferredLanguage, &created, &updated)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrUserNotFound
@@ -360,7 +363,8 @@ func scanUser(row scanner) (*domain.User, error) {
 		created any
 		updated any
 	)
-	err := row.Scan(&user.ID, &user.DisplayName, &user.AvatarConfig, &created, &updated)
+	err := row.Scan(&user.ID, &user.DisplayName, &user.AvatarConfig,
+		&user.ThemePreference, &user.PreferredLanguage, &created, &updated)
 	if err != nil {
 		return nil, err
 	}

@@ -15,11 +15,13 @@ import (
 const maxAccountBodyBytes = 4096
 
 // accountUpdateRequest is the strict wire shape of PATCH /api/v1/account.
-// Unknown fields are rejected; both fields are optional but at least one
+// Unknown fields are rejected; every field is optional but at least one
 // must be present.
 type accountUpdateRequest struct {
-	DisplayName  *string         `json:"display_name"`
-	AvatarConfig json.RawMessage `json:"avatar_config"`
+	DisplayName       *string         `json:"display_name"`
+	AvatarConfig      json.RawMessage `json:"avatar_config"`
+	ThemePreference   *string         `json:"theme_preference"`
+	PreferredLanguage *string         `json:"preferred_language"`
 }
 
 // accountUpdateHandler updates the display name and/or the combinatorial
@@ -46,9 +48,10 @@ func accountUpdateHandler(svc *auth.Service) http.HandlerFunc {
 				"The request body must contain a single JSON object.")
 			return
 		}
-		if req.DisplayName == nil && len(req.AvatarConfig) == 0 {
+		if req.DisplayName == nil && len(req.AvatarConfig) == 0 &&
+			req.ThemePreference == nil && req.PreferredLanguage == nil {
 			WriteProblem(w, http.StatusBadRequest, "Invalid Request Body",
-				"At least one of display_name or avatar_config must be provided.")
+				"At least one of display_name, avatar_config, theme_preference, or preferred_language must be provided.")
 			return
 		}
 
@@ -58,11 +61,21 @@ func accountUpdateHandler(svc *auth.Service) http.HandlerFunc {
 			writeProfileError(w, err)
 			return
 		}
-		displayName := current.DisplayName
-		if req.DisplayName != nil {
-			displayName = *req.DisplayName
+		update := auth.AccountUpdate{
+			DisplayName:     current.DisplayName,
+			AvatarConfig:    current.AvatarConfig,
+			ThemePreference: current.ThemePreference,
+			Language:        current.Language,
 		}
-		avatarCfg := current.AvatarConfig
+		if req.DisplayName != nil {
+			update.DisplayName = *req.DisplayName
+		}
+		if req.ThemePreference != nil {
+			update.ThemePreference = *req.ThemePreference
+		}
+		if req.PreferredLanguage != nil {
+			update.Language = *req.PreferredLanguage
+		}
 		if len(req.AvatarConfig) > 0 {
 			cfg, err := avatar.ParseJSON(req.AvatarConfig)
 			if err != nil {
@@ -70,10 +83,10 @@ func accountUpdateHandler(svc *auth.Service) http.HandlerFunc {
 					"The avatar_config must select exactly one catalog part per category.")
 				return
 			}
-			avatarCfg = cfg
+			update.AvatarConfig = cfg
 		}
 
-		profile, err := svc.UpdateProfile(r.Context(), session.UserID, displayName, avatarCfg)
+		profile, err := svc.UpdateAccount(r.Context(), session.UserID, update)
 		if err != nil {
 			switch {
 			case errors.Is(err, auth.ErrUserNotFound):
@@ -85,6 +98,12 @@ func accountUpdateHandler(svc *auth.Service) http.HandlerFunc {
 			case errors.Is(err, avatar.ErrInvalidConfig):
 				WriteProblem(w, http.StatusBadRequest, "Invalid Avatar Configuration",
 					"The avatar_config must select exactly one catalog part per category.")
+			case errors.Is(err, domain.ErrInvalidTheme):
+				WriteProblem(w, http.StatusBadRequest, "Invalid Theme Preference",
+					"The theme_preference must be one of light, dark, or system.")
+			case errors.Is(err, domain.ErrInvalidLanguage):
+				WriteProblem(w, http.StatusBadRequest, "Invalid Language",
+					"The preferred_language must be one of the registered interface languages.")
 			default:
 				// The only remaining failure source is display-name
 				// validation.

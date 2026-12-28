@@ -494,3 +494,95 @@ func TestLinkFlowUnverifiedAccount(t *testing.T) {
 		t.Errorf("Location = %q, want /account?error=unverified_account", got)
 	}
 }
+
+// --- UI preferences ---
+
+func TestAccountUpdatePreferences(t *testing.T) {
+	rig := newTestRig(t)
+	cookies, csrf := loggedIn(t, rig)
+
+	var body struct {
+		ThemePreference   string `json:"theme_preference"`
+		PreferredLanguage string `json:"preferred_language"`
+	}
+	rec := doJSON(t, rig, http.MethodPatch, "/api/v1/account", cookies, csrf,
+		map[string]any{"theme_preference": "dark", "preferred_language": "pt"}, &body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	if body.ThemePreference != "dark" || body.PreferredLanguage != "pt" {
+		t.Errorf("response = (%q, %q), want (dark, pt)", body.ThemePreference, body.PreferredLanguage)
+	}
+	// Persisted in the database.
+	var theme, language string
+	if err := rig.db.QueryRow(`SELECT theme_preference, preferred_language FROM users WHERE id = 1`).
+		Scan(&theme, &language); err != nil {
+		t.Fatalf("query preferences: %v", err)
+	}
+	if theme != "dark" || language != "pt" {
+		t.Errorf("stored preferences = (%q, %q), want (dark, pt)", theme, language)
+	}
+	// /me exposes them.
+	var me struct {
+		ThemePreference   string `json:"theme_preference"`
+		PreferredLanguage string `json:"preferred_language"`
+	}
+	rec = doJSON(t, rig, http.MethodGet, "/api/v1/auth/me", cookies, "", nil, &me)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/me status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if me.ThemePreference != "dark" || me.PreferredLanguage != "pt" {
+		t.Errorf("/me preferences = (%q, %q), want (dark, pt)", me.ThemePreference, me.PreferredLanguage)
+	}
+}
+
+func TestAccountUpdatePreferencesValidation(t *testing.T) {
+	rig := newTestRig(t)
+	cookies, csrf := loggedIn(t, rig)
+
+	for name, payload := range map[string]any{
+		"invalid theme":      map[string]any{"theme_preference": "neon"},
+		"invalid language":   map[string]any{"preferred_language": "fr"},
+		"empty theme":        map[string]any{"theme_preference": ""},
+		"empty language":     map[string]any{"preferred_language": ""},
+		"theme injection":    map[string]any{"theme_preference": "<script>"},
+		"language injection": map[string]any{"preferred_language": "pt'><script>"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := doJSON(t, rig, http.MethodPatch, "/api/v1/account", cookies, csrf, payload, nil)
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("status = %d, want %d (body: %s)", rec.Code, http.StatusBadRequest, rec.Body.String())
+			}
+			body := rec.Body.String()
+			if strings.Contains(body, "script") {
+				t.Errorf("error response reflects client input: %s", body)
+			}
+		})
+	}
+	// The defaults were never modified by the rejected requests.
+	var theme, language string
+	if err := rig.db.QueryRow(`SELECT theme_preference, preferred_language FROM users WHERE id = 1`).
+		Scan(&theme, &language); err != nil {
+		t.Fatalf("query preferences: %v", err)
+	}
+	if theme != "system" || language != "en" {
+		t.Errorf("preferences = (%q, %q), want the untouched defaults (system, en)", theme, language)
+	}
+}
+
+func TestAccountUpdatePreferencesRequiresCSRF(t *testing.T) {
+	rig := newTestRig(t)
+	cookies, _ := loggedIn(t, rig)
+
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/account",
+		strings.NewReader(`{"theme_preference":"dark"}`))
+	req.Header.Set("Content-Type", "application/json")
+	for _, cookie := range cookies {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("PATCH preferences without CSRF = %d, want %d", rec.Code, http.StatusForbidden)
+	}
+}

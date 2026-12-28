@@ -83,11 +83,13 @@ func (m *memoryAccounts) CreateUserWithIdentity(_ context.Context, provider, pro
 	}
 	m.nextID++
 	user := &domain.User{
-		ID:           m.nextID,
-		DisplayName:  displayName,
-		AvatarConfig: avatarConfig,
-		CreatedAt:    baseTestTime,
-		UpdatedAt:    baseTestTime,
+		ID:                m.nextID,
+		DisplayName:       displayName,
+		AvatarConfig:      avatarConfig,
+		ThemePreference:   domain.ThemeSystem,
+		PreferredLanguage: domain.DefaultLanguage,
+		CreatedAt:         baseTestTime,
+		UpdatedAt:         baseTestTime,
 	}
 	m.users[user.ID] = user
 	m.identities = append(m.identities, domain.UserIdentity{
@@ -108,13 +110,15 @@ func (m *memoryAccounts) GetUserByID(_ context.Context, id int64) (*domain.User,
 	return user, nil
 }
 
-func (m *memoryAccounts) UpdateUserProfile(_ context.Context, id int64, displayName, avatarConfig string) (*domain.User, error) {
+func (m *memoryAccounts) UpdateUserProfile(_ context.Context, id int64, profile domain.UserProfile) (*domain.User, error) {
 	user, ok := m.users[id]
 	if !ok {
 		return nil, domain.ErrUserNotFound
 	}
-	user.DisplayName = displayName
-	user.AvatarConfig = avatarConfig
+	user.DisplayName = profile.DisplayName
+	user.AvatarConfig = profile.AvatarConfig
+	user.ThemePreference = profile.ThemePreference
+	user.PreferredLanguage = profile.PreferredLanguage
 	user.UpdatedAt = baseTestTime.Add(time.Hour)
 	return user, nil
 }
@@ -953,31 +957,62 @@ func TestProfileAndAvatarConfig(t *testing.T) {
 	}
 }
 
-func TestUpdateProfileValidation(t *testing.T) {
+func TestUpdateAccountValidation(t *testing.T) {
 	env := googleEnv(t)
 	userID := env.linkUser(t, ProviderGoogle, "g-sub", "Ada")
-	cfg := avatar.Default()
+	base := AccountUpdateForTest("Ada", avatar.Default())
 
 	// Invalid display names are rejected.
-	if _, err := env.svc.UpdateProfile(context.Background(), userID, "", cfg); err == nil {
-		t.Errorf("UpdateProfile(empty name) = nil, want validation error")
+	bad := base
+	bad.DisplayName = ""
+	if _, err := env.svc.UpdateAccount(context.Background(), userID, bad); err == nil {
+		t.Errorf("UpdateAccount(empty name) = nil, want validation error")
 	}
-	if _, err := env.svc.UpdateProfile(context.Background(), userID, "<script>alert(1)</script>", cfg); err == nil {
-		t.Errorf("UpdateProfile(injectable name) = nil, want validation error")
+	bad.DisplayName = "<script>alert(1)</script>"
+	if _, err := env.svc.UpdateAccount(context.Background(), userID, bad); err == nil {
+		t.Errorf("UpdateAccount(injectable name) = nil, want validation error")
 	}
 	// Invalid avatar configurations are rejected.
-	bad := cfg
-	bad.Background = "not-a-part"
-	if _, err := env.svc.UpdateProfile(context.Background(), userID, "Ada", bad); !errors.Is(err, avatar.ErrInvalidConfig) {
-		t.Errorf("UpdateProfile(bad avatar) = %v, want avatar.ErrInvalidConfig", err)
+	bad = base
+	bad.AvatarConfig.Background = "not-a-part"
+	if _, err := env.svc.UpdateAccount(context.Background(), userID, bad); !errors.Is(err, avatar.ErrInvalidConfig) {
+		t.Errorf("UpdateAccount(bad avatar) = %v, want avatar.ErrInvalidConfig", err)
 	}
-	// A valid update persists.
-	profile, err := env.svc.UpdateProfile(context.Background(), userID, "Ada Lovelace", cfg)
+	// Invalid theme preferences are rejected.
+	bad = base
+	bad.ThemePreference = "sepia"
+	if _, err := env.svc.UpdateAccount(context.Background(), userID, bad); !errors.Is(err, domain.ErrInvalidTheme) {
+		t.Errorf("UpdateAccount(bad theme) = %v, want domain.ErrInvalidTheme", err)
+	}
+	// Unregistered languages are rejected.
+	bad = base
+	bad.Language = "fr"
+	if _, err := env.svc.UpdateAccount(context.Background(), userID, bad); !errors.Is(err, domain.ErrInvalidLanguage) {
+		t.Errorf("UpdateAccount(bad language) = %v, want domain.ErrInvalidLanguage", err)
+	}
+	// A valid update persists, including preferences.
+	good := AccountUpdateForTest("Ada Lovelace", avatar.Default())
+	good.ThemePreference = domain.ThemeDark
+	good.Language = "pt"
+	profile, err := env.svc.UpdateAccount(context.Background(), userID, good)
 	if err != nil {
-		t.Fatalf("UpdateProfile() returned error: %v", err)
+		t.Fatalf("UpdateAccount() returned error: %v", err)
 	}
 	if profile.DisplayName != "Ada Lovelace" {
 		t.Errorf("DisplayName = %q, want the updated name", profile.DisplayName)
+	}
+	if profile.ThemePreference != domain.ThemeDark || profile.Language != "pt" {
+		t.Errorf("preferences = (%q, %q), want (dark, pt)", profile.ThemePreference, profile.Language)
+	}
+}
+
+// AccountUpdateForTest builds a valid AccountUpdate base for tests.
+func AccountUpdateForTest(displayName string, cfg avatar.Config) AccountUpdate {
+	return AccountUpdate{
+		DisplayName:     displayName,
+		AvatarConfig:    cfg,
+		ThemePreference: domain.ThemeSystem,
+		Language:        domain.DefaultLanguage,
 	}
 }
 

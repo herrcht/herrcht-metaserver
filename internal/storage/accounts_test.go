@@ -144,12 +144,20 @@ func TestUpdateUserProfile(t *testing.T) {
 	}
 	time.Sleep(10 * time.Millisecond) // ensure updated_at moves forward
 
-	updated, err := repo.UpdateUserProfile(ctx, created.ID, "New Name", `{"background":"dusk","head":"hex","eyes":"wink","mouth":"cat","headgear":"crown","accent":"violet"}`)
+	updated, err := repo.UpdateUserProfile(ctx, created.ID, domain.UserProfile{
+		DisplayName:       "New Name",
+		AvatarConfig:      `{"background":"dusk","head":"hex","eyes":"wink","mouth":"cat","headgear":"crown","accent":"violet"}`,
+		ThemePreference:   domain.ThemeDark,
+		PreferredLanguage: "pt",
+	})
 	if err != nil {
 		t.Fatalf("UpdateUserProfile() returned error: %v", err)
 	}
 	if updated.DisplayName != "New Name" {
 		t.Errorf("DisplayName = %q, want %q", updated.DisplayName, "New Name")
+	}
+	if updated.ThemePreference != domain.ThemeDark || updated.PreferredLanguage != "pt" {
+		t.Errorf("preferences = (%q, %q), want (dark, pt)", updated.ThemePreference, updated.PreferredLanguage)
 	}
 	if updated.ID != created.ID {
 		t.Errorf("ID changed on update: %d -> %d", created.ID, updated.ID)
@@ -157,8 +165,25 @@ func TestUpdateUserProfile(t *testing.T) {
 	if !updated.UpdatedAt.After(created.UpdatedAt) {
 		t.Errorf("UpdatedAt = %v, want it after %v", updated.UpdatedAt, created.UpdatedAt)
 	}
-	if _, err := repo.UpdateUserProfile(ctx, created.ID+1000, "X", testAvatarConfig); !errors.Is(err, domain.ErrUserNotFound) {
+	if _, err := repo.UpdateUserProfile(ctx, created.ID+1000, domain.UserProfile{DisplayName: "X"}); !errors.Is(err, domain.ErrUserNotFound) {
 		t.Errorf("UpdateUserProfile(unknown) = %v, want domain.ErrUserNotFound", err)
+	}
+}
+
+func TestUserPreferenceDefaults(t *testing.T) {
+	repo, _ := testAccountRepo(t)
+	ctx := context.Background()
+
+	// New accounts get the system/default preferences from the schema.
+	user, _, err := repo.CreateUserWithIdentity(ctx, domain.ProviderGoogle, "prefs-default", "Prefs", testAvatarConfig)
+	if err != nil {
+		t.Fatalf("CreateUserWithIdentity() returned error: %v", err)
+	}
+	if user.ThemePreference != domain.ThemeSystem {
+		t.Errorf("ThemePreference = %q, want %q", user.ThemePreference, domain.ThemeSystem)
+	}
+	if user.PreferredLanguage != domain.DefaultLanguage {
+		t.Errorf("PreferredLanguage = %q, want %q", user.PreferredLanguage, domain.DefaultLanguage)
 	}
 }
 

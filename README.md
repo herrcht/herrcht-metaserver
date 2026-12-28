@@ -92,6 +92,8 @@ The service ships a minimal server-rendered UI (stdlib `html/template` + `embed.
 - `GET /login` — provider buttons with `return_to` propagation; unconfigured providers are shown as disabled.
 - `GET /account` — profile editor: display name, combinatorial avatar selector with live preview, linked-provider management (link/unlink Google & Discord), and account deletion.
 
+The UI is responsive (mobile → extra-large breakpoints with fractional-DPI-safe ranges), supports **light/dark/system theming** and **English/Portuguese** localization. Preferences persist in the database for signed-in users and in `localStorage` + non-secret cookies for anonymous visitors, with a pre-paint bootstrap script preventing theme flashes. The translation registry (`internal/i18n`) is extensible: a new language is a new embedded catalog file.
+
 The underlying API:
 
 | Method | Path | Description |

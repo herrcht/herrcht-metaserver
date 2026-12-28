@@ -168,11 +168,13 @@ func authMeHandler(svc *auth.Service) http.HandlerFunc {
 // profileResponse is the wire shape of an account profile.
 func profileResponse(profile *auth.ProfileView) map[string]any {
 	return map[string]any{
-		"id":               profile.UserID,
-		"display_name":     profile.DisplayName,
-		"avatar_config":    profile.AvatarConfig,
-		"avatar_url":       "/api/v1/avatars/" + strconv.FormatInt(profile.UserID, 10),
-		"linked_providers": profile.LinkedProviders,
+		"id":                 profile.UserID,
+		"display_name":       profile.DisplayName,
+		"avatar_config":      profile.AvatarConfig,
+		"avatar_url":         "/api/v1/avatars/" + strconv.FormatInt(profile.UserID, 10),
+		"linked_providers":   profile.LinkedProviders,
+		"theme_preference":   profile.ThemePreference,
+		"preferred_language": profile.Language,
 	}
 }
 
