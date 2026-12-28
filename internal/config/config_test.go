@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -398,5 +400,199 @@ func validProdConfig() Config {
 		CookieSecure:       true,
 		CookieSameSite:     "Lax",
 		AppEnv:             EnvProduction,
+	}
+}
+
+func TestLoadDotEnv(t *testing.T) {
+	t.Chdir(t.TempDir())
+	// Make sure the variables used below are absent from the real
+	// environment so the .env values can be applied (and are cleaned up
+	// afterwards, even though loadDotEnv sets them via os.Setenv).
+	unsetEnv(t, "HTTP_ADDR", "DOTENV_PLAIN", "DOTENV_EXPORTED", "DOTENV_QUOTED", "DOTENV_SPACED")
+
+	writeFile(t, ".env", `
+# full-line comment
+HTTP_ADDR=127.0.0.1:9999
+DOTENV_PLAIN=plain-value
+
+export DOTENV_EXPORTED="exported value"
+DOTENV_QUOTED='single quoted'
+
+   # indented comment
+DOTENV_SPACED =   spaced value   
+`)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() returned error: %v", err)
+	}
+	if cfg.HTTPAddr != "127.0.0.1:9999" {
+		t.Errorf("HTTPAddr = %q, want the .env value %q", cfg.HTTPAddr, "127.0.0.1:9999")
+	}
+	if got := os.Getenv("DOTENV_PLAIN"); got != "plain-value" {
+		t.Errorf("DOTENV_PLAIN = %q, want %q", got, "plain-value")
+	}
+	if got := os.Getenv("DOTENV_EXPORTED"); got != "exported value" {
+		t.Errorf("DOTENV_EXPORTED = %q, want %q (export prefix and quotes stripped)", got, "exported value")
+	}
+	if got := os.Getenv("DOTENV_QUOTED"); got != "single quoted" {
+		t.Errorf("DOTENV_QUOTED = %q, want %q (single quotes stripped)", got, "single quoted")
+	}
+	if got := os.Getenv("DOTENV_SPACED"); got != "spaced value" {
+		t.Errorf("DOTENV_SPACED = %q, want %q (whitespace trimmed)", got, "spaced value")
+	}
+}
+
+func TestLoadDotEnvRealEnvWins(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("HTTP_ADDR", "127.0.0.1:7777")
+	t.Setenv("DOTENV_PRECEDENCE", "from-env")
+
+	writeFile(t, ".env", "HTTP_ADDR=127.0.0.1:9999\nDOTENV_PRECEDENCE=from-file\n")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() returned error: %v", err)
+	}
+	if cfg.HTTPAddr != "127.0.0.1:7777" {
+		t.Errorf("HTTPAddr = %q, want the real environment value %q", cfg.HTTPAddr, "127.0.0.1:7777")
+	}
+	if got := os.Getenv("DOTENV_PRECEDENCE"); got != "from-env" {
+		t.Errorf("DOTENV_PRECEDENCE = %q, want the real environment value %q", got, "from-env")
+	}
+}
+
+func TestLoadDotEnvMissingFileIsIgnored(t *testing.T) {
+	t.Chdir(t.TempDir())
+	unsetEnv(t, "HTTP_ADDR")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() with no .env file returned error: %v", err)
+	}
+	if cfg.HTTPAddr != ":8080" {
+		t.Errorf("HTTPAddr = %q, want the default %q", cfg.HTTPAddr, ":8080")
+	}
+}
+
+func TestLoadDotEnvMalformedLine(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	// The malformed line looks like a secret value; the error must report
+	// the line number only and never echo the contents.
+	writeFile(t, ".env", "DOTENV_OK=fine\nsuper-secret-value-without-equals\n")
+	unsetEnv(t, "DOTENV_OK")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() with malformed .env = nil, want error")
+	}
+	if !strings.Contains(err.Error(), "line 2") {
+		t.Errorf("Load() error = %q, want it to reference line 2", err)
+	}
+	if strings.Contains(err.Error(), "super-secret-value") {
+		t.Errorf("Load() error = %q, must not echo .env contents", err)
+	}
+}
+
+func TestParseDotEnvSyntax(t *testing.T) {
+	data := []byte(strings.Join([]string{
+		"# comment",
+		"",
+		"   ",
+		"PLAIN=value",
+		"export EXPORTED=exported",
+		"export TABBED=\ttabbed",
+		`DOUBLE="double quoted"`,
+		`SINGLE='single quoted'`,
+		`UNBALANCED="oops`,
+		"EMPTY=",
+		"SPACED_KEY =   spaced value   ",
+		"LAST=last wins",
+		"LAST=second wins",
+	}, "\n"))
+
+	got, err := parseDotEnv(data)
+	if err != nil {
+		t.Fatalf("parseDotEnv() returned error: %v", err)
+	}
+	want := map[string]string{
+		"PLAIN":      "value",
+		"EXPORTED":   "exported",
+		"TABBED":     "tabbed",
+		"DOUBLE":     "double quoted",
+		"SINGLE":     "single quoted",
+		"UNBALANCED": `"oops`,
+		"EMPTY":      "",
+		"SPACED_KEY": "spaced value",
+		"LAST":       "second wins",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("parseDotEnv() = %d entries, want %d: %v", len(got), len(want), got)
+	}
+	for key, wantValue := range want {
+		if got[key] != wantValue {
+			t.Errorf("parseDotEnv()[%q] = %q, want %q", key, got[key], wantValue)
+		}
+	}
+}
+
+func TestParseDotEnvMalformed(t *testing.T) {
+	tests := []struct {
+		name string
+		data string
+		line int
+	}{
+		{name: "missing equals sign", data: "NO_EQUALS_HERE", line: 1},
+		{name: "empty key", data: "=orphan-value", line: 1},
+		{name: "key with spaces", data: "BAD KEY=value", line: 1},
+		{name: "line number reported", data: "OK=1\n# comment\n\nBROKEN", line: 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseDotEnv([]byte(tt.data))
+			if err == nil {
+				t.Fatalf("parseDotEnv(%q) = nil, want error", tt.data)
+			}
+			if !strings.Contains(err.Error(), "malformed line") {
+				t.Errorf("parseDotEnv() error = %q, want a malformed-line error", err)
+			}
+			if !strings.Contains(err.Error(), "line "+strconv.Itoa(tt.line)) {
+				t.Errorf("parseDotEnv() error = %q, want it to reference line %d", err, tt.line)
+			}
+		})
+	}
+}
+
+// unsetEnv removes the given variables from the process environment for the
+// duration of the test and restores their previous values afterwards.
+func unsetEnv(t *testing.T, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		key := key
+		old, had := os.LookupEnv(key)
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatalf("unset %s: %v", key, err)
+		}
+		t.Cleanup(func() {
+			if had {
+				if err := os.Setenv(key, old); err != nil {
+					t.Errorf("restore %s: %v", key, err)
+				}
+				return
+			}
+			if err := os.Unsetenv(key); err != nil {
+				t.Errorf("unset %s: %v", key, err)
+			}
+		})
+	}
+}
+
+// writeFile writes content to name relative to the current working
+// directory (the temp directory is removed automatically by t.Chdir).
+func writeFile(t *testing.T, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+		t.Fatalf("write %s: %v", name, err)
 	}
 }

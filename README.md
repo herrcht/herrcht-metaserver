@@ -71,6 +71,8 @@ go build -o bin/metaserver ./cmd/metaserver
 
 Without any environment variables the service defaults to a local **SQLite** database (`data/metaserver.db`), so `go run ./cmd/metaserver` alone is enough for a quick start. All configuration variables are documented in [`.env.example`](.env.example).
 
+On startup the binary automatically loads a `.env` file from the **current working directory** when present, so local configuration can live in a file instead of being prefixed onto every command. A missing `.env` is silently ignored, and real environment variables always take precedence over values defined in `.env`.
+
 ### Verify the service
 
 The service exposes container-probe endpoints:

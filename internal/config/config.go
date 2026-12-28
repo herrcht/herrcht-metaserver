@@ -5,9 +5,11 @@ package config
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -71,8 +73,15 @@ type Config struct {
 }
 
 // Load reads configuration from environment variables and validates it.
-// Unset variables fall back to sane local-development defaults.
+// Unset variables fall back to sane local-development defaults. Before any
+// variable is read, a `.env` file in the current working directory is
+// loaded (if present); real environment variables always take precedence
+// over `.env` values.
 func Load() (Config, error) {
+	if err := loadDotEnv(); err != nil {
+		return Config{}, err
+	}
+
 	cookieSecure, err := loadCookieSecure(getEnv("COOKIE_SECURE", ""))
 	if err != nil {
 		return Config{}, err
@@ -215,6 +224,95 @@ func (c Config) Validate() error {
 // IsProduction reports whether the service runs in production mode.
 func (c Config) IsProduction() bool {
 	return c.AppEnv == EnvProduction
+}
+
+// loadDotEnv loads KEY=VALUE pairs from a `.env` file located in the
+// current working directory. A missing file is silently ignored so startup
+// continues with the existing environment and defaults. File contents (which
+// may include secrets such as SESSION_SECRET or OIDC client secrets) are
+// never logged.
+func loadDotEnv() error {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("config: cannot resolve current working directory: %w", err)
+	}
+	return loadDotEnvFile(filepath.Join(cwd, ".env"))
+}
+
+// loadDotEnvFile reads and applies a single .env file. Real environment
+// variables always win: os.Setenv is only called for keys that are not
+// already present via os.LookupEnv.
+func loadDotEnvFile(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		// Read failures report the path only; contents are never echoed.
+		return fmt.Errorf("config: cannot read .env file: %w", err)
+	}
+	values, err := parseDotEnv(data)
+	if err != nil {
+		return err
+	}
+	for key, value := range values {
+		if _, exists := os.LookupEnv(key); exists {
+			continue // real environment always takes precedence.
+		}
+		if err := os.Setenv(key, value); err != nil {
+			return fmt.Errorf("config: cannot apply .env value for %s: %w", key, err)
+		}
+	}
+	return nil
+}
+
+// parseDotEnv parses .env file contents into key/value pairs. It supports
+// blank lines, full-line `#` comments, an optional `export ` prefix,
+// KEY=VALUE splitting on the first `=`, trimming of surrounding whitespace
+// on keys and unquoted values, and stripping of matching surrounding single
+// (') or double (") quotes. Malformed non-empty lines return an error that
+// references only the line number — never the line contents, which may hold
+// secret values.
+func parseDotEnv(data []byte) (map[string]string, error) {
+	values := make(map[string]string)
+	for i, raw := range strings.Split(string(data), "\n") {
+		line := strings.TrimSpace(raw) // also strips a trailing \r (CRLF files).
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = cutExportPrefix(line)
+		key, value, found := strings.Cut(line, "=")
+		key = strings.TrimSpace(key)
+		if !found || key == "" || strings.ContainsAny(key, " \t") {
+			return nil, fmt.Errorf("config: malformed line %d in .env file (expected KEY=VALUE)", i+1)
+		}
+		values[key] = unquote(strings.TrimSpace(value))
+	}
+	return values, nil
+}
+
+// cutExportPrefix removes an optional leading `export ` (or `export\t`)
+// prefix from a .env line.
+func cutExportPrefix(line string) string {
+	if !strings.HasPrefix(line, "export") {
+		return line
+	}
+	rest := line[len("export"):]
+	if rest == "" || rest[0] == ' ' || rest[0] == '\t' {
+		return strings.TrimSpace(rest)
+	}
+	return line
+}
+
+// unquote strips one matching pair of surrounding single or double quotes.
+// Unbalanced or absent quotes are returned unchanged.
+func unquote(value string) string {
+	if len(value) >= 2 {
+		if q := value[0]; (q == '"' || q == '\'') && value[len(value)-1] == q {
+			return value[1 : len(value)-1]
+		}
+	}
+	return value
 }
 
 // getEnv returns the value of the environment variable or a fallback.
