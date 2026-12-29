@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/google/uuid"
 )
 
 // Authentication providers supported by the metaserver OIDC flow.
@@ -51,6 +53,9 @@ var (
 	// ErrSystemRole indicates a built-in role that cannot be deleted or
 	// have its code renamed.
 	ErrSystemRole = errors.New("domain: system role is protected")
+	// ErrAdminRoleImmutable indicates an attempt to rename, modify, or
+	// delete the built-in ADMIN role. It is strictly immutable.
+	ErrAdminRoleImmutable = errors.New("domain: the ADMIN role is immutable")
 	// ErrRoleInUse indicates a role is still assigned to users and cannot
 	// be deleted.
 	ErrRoleInUse = errors.New("domain: role is still assigned")
@@ -60,9 +65,6 @@ var (
 	// ErrLastAdmin indicates removing the ADMIN role from the last
 	// remaining admin user (anti-lockout).
 	ErrLastAdmin = errors.New("domain: cannot remove the last admin")
-	// ErrProtectedRoleChange indicates a modification that would strip
-	// essential privileges from the ADMIN role.
-	ErrProtectedRoleChange = errors.New("domain: protected role change")
 )
 
 // Supported UI theme modes. The set is fixed (enforced by the database
@@ -92,6 +94,23 @@ func ValidateThemePreference(theme string) error {
 	}
 }
 
+// NewUserID generates a new canonical lowercase UUIDv4 internal account
+// identifier.
+func NewUserID() string {
+	return uuid.NewString()
+}
+
+// IsValidUserID reports whether id is a canonical lowercase UUIDv4 string.
+// Account IDs are exposed in URLs and API payloads, so non-canonical UUID
+// spellings (uppercase, braces, URN prefixes) are rejected.
+func IsValidUserID(id string) bool {
+	parsed, err := uuid.Parse(id)
+	if err != nil {
+		return false
+	}
+	return parsed.Version() == 4 && parsed.Variant() == uuid.RFC4122 && parsed.String() == id
+}
+
 // User is an internal account scoped strictly to the catalog. It holds no
 // authority over any game server account. External provider identities are
 // linked through UserIdentity rows; the account itself stores no emails,
@@ -99,7 +118,7 @@ func ValidateThemePreference(theme string) error {
 // combinatorial avatar parts (strictly validated against the avatar
 // catalog — never an external URL or upload).
 type User struct {
-	ID                int64
+	ID                string
 	DisplayName       string
 	AvatarConfig      string
 	ThemePreference   string
@@ -123,7 +142,7 @@ type UserProfile struct {
 // provider) guarantees at most one link per provider per account.
 type UserIdentity struct {
 	ID             int64
-	UserID         int64
+	UserID         string
 	Provider       string
 	ProviderUserID string
 	CreatedAt      time.Time
@@ -161,11 +180,11 @@ type RoleDetail struct {
 
 // UserRole is a global role assignment linking a user to a role.
 type UserRole struct {
-	UserID     int64     `json:"user_id"`
+	UserID     string    `json:"user_id"`
 	RoleID     int64     `json:"role_id"`
 	RoleCode   string    `json:"role_code"`
 	RoleName   string    `json:"role_name"`
-	AssignedBy *int64    `json:"assigned_by,omitempty"`
+	AssignedBy *string   `json:"assigned_by,omitempty"`
 	AssignedAt time.Time `json:"assigned_at"`
 }
 

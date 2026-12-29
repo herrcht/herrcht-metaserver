@@ -12,11 +12,9 @@
     "common.theme_system": "System",
     "common.language": "Language",
     "common.not_configured": "not configured on this server",
-
     "home.blurb": "You are browsing the public catalog. Sign in to vote, comment, and submit servers.",
     "home.signed_in_as": "Signed in as",
     "home.account_settings": "Account settings",
-
     "login.title": "Sign in — Herrcht Metaserver",
     "login.heading": "Sign in",
     "login.disclaimer": "Authentication is scoped strictly to the Herrcht catalog — it is unrelated to your game server accounts.",
@@ -27,7 +25,6 @@
     "login.error.access_denied": "Sign-in was cancelled. You can try again at any time.",
     "login.error.session_expired": "Your session has ended. Please sign in again.",
     "login.error.generic": "Sign-in failed. Please try again.",
-
     "account.title": "Account — Herrcht Metaserver",
     "account.heading": "Account",
     "account.profile": "Profile",
@@ -74,7 +71,6 @@
     "account.message.linked_discord": "Discord account linked successfully.",
     "account.message.linked_unknown": "The action completed, but the provider name was not recognized.",
     "account.message.welcome": "Welcome to the Herrcht catalog! Set your display name and avatar below.",
-
     "avatar.category.background": "Background",
     "avatar.category.head": "Shape",
     "avatar.category.eyes": "Eyes",
@@ -82,7 +78,6 @@
     "avatar.category.headgear": "Headgear",
     "avatar.category.accent": "Accent",
     "avatar.category.skin": "Skin tone",
-
     "avatar.part.background.midnight": "Midnight",
     "avatar.part.background.dusk": "Dusk",
     "avatar.part.background.aurora": "Aurora dots",
@@ -91,28 +86,24 @@
     "avatar.part.background.ocean": "Ocean rings",
     "avatar.part.background.paper": "Paper",
     "avatar.part.background.nebula": "Nebula rings",
-
     "avatar.part.head.circle": "Circle",
     "avatar.part.head.rounded": "Rounded",
     "avatar.part.head.shield": "Shield",
     "avatar.part.head.hex": "Hexagon",
     "avatar.part.head.square": "Square",
     "avatar.part.head.pill": "Pill",
-
     "avatar.part.eyes.dots": "Dots",
     "avatar.part.eyes.happy": "Happy",
     "avatar.part.eyes.wink": "Wink",
     "avatar.part.eyes.sleepy": "Sleepy",
     "avatar.part.eyes.spark": "Sparkle",
     "avatar.part.eyes.wide": "Wide",
-
     "avatar.part.mouth.smile": "Smile",
     "avatar.part.mouth.grin": "Grin",
     "avatar.part.mouth.neutral": "Neutral",
     "avatar.part.mouth.open": "Open",
     "avatar.part.mouth.cat": "Cat",
     "avatar.part.mouth.smirk": "Smirk",
-
     "avatar.part.headgear.none": "None",
     "avatar.part.headgear.cap": "Cap",
     "avatar.part.headgear.crown": "Crown",
@@ -120,7 +111,6 @@
     "avatar.part.headgear.antenna": "Antenna",
     "avatar.part.headgear.bandana": "Bandana",
     "avatar.part.headgear.beanie": "Beanie",
-
     "avatar.part.accent.teal": "Teal",
     "avatar.part.accent.coral": "Coral",
     "avatar.part.accent.amber": "Amber",
@@ -129,7 +119,6 @@
     "avatar.part.accent.lime": "Lime",
     "avatar.part.accent.rose": "Rose",
     "avatar.part.accent.slate": "Slate",
-
     "avatar.part.skin.porcelain": "Porcelain",
     "avatar.part.skin.sand": "Sand",
     "avatar.part.skin.honey": "Honey",
@@ -138,13 +127,12 @@
     "avatar.part.skin.chestnut": "Chestnut",
     "avatar.part.skin.cocoa": "Cocoa",
     "avatar.part.skin.espresso": "Espresso",
-
     "admin.nav": "Admin",
     "admin.title": "Admin — Herrcht Metaserver",
     "admin.heading": "Administration",
     "admin.forbidden": "You do not have permission to view this page.",
     "admin.roles": "Roles",
-    "admin.roles_hint": "Roles group permissions. System roles are protected from deletion.",
+    "admin.roles_hint": "Roles group permissions. System roles are protected from deletion, and the built-in ADMIN role is strictly immutable.",
     "admin.role_code": "Code",
     "admin.role_name": "Name",
     "admin.role_description": "Description",
@@ -171,6 +159,14 @@
     "admin.role_deleted": "Role deleted.",
     "admin.roles_updated": "Roles updated.",
     "admin.admin_error": "The operation failed.",
-    "admin.keep_last_admin": "The ADMIN role cannot be removed from the last admin."
+    "admin.keep_last_admin": "The ADMIN role cannot be removed from the last admin.",
+    "common.account_settings": "Account settings",
+    "common.preferences": "Preferences",
+    "common.sign_out": "Sign out",
+    "common.account_menu": "Account menu",
+    "preferences.title": "Preferences — Herrcht Metaserver",
+    "preferences.heading": "Preferences",
+    "preferences.hint": "Choose how the catalog looks and the language it uses. These preferences save to this browser when signed out and to your account when signed in.",
+    "admin.immutable": "System · Immutable"
   }
 }

@@ -5,12 +5,15 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/herrcht/herrcht-metaserver/internal/domain"
 )
+
+// adminRoleCode is the built-in administrator role. It is strictly
+// immutable at the storage layer as well as in the auth service.
+const adminRoleCode = "ADMIN"
 
 // RBACRepository persists the global RBAC graph: the permission catalog,
 // roles, role-permission grants, and global user-role assignments.
@@ -221,6 +224,13 @@ func (r *RBACRepository) CreateRole(ctx context.Context, code, name, description
 // UpdateRole replaces the mutable fields (name, description, priority) and
 // the complete permission grant set of a role. The role code is immutable.
 func (r *RBACRepository) UpdateRole(ctx context.Context, id int64, name, description string, priority int, permissionCodes []string) (*domain.Role, error) {
+	existing, err := r.GetRole(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if existing.Code == adminRoleCode {
+		return nil, domain.ErrAdminRoleImmutable
+	}
 	if err := ensurePermissionsExist(ctx, r.db, permissionCodes); err != nil {
 		return nil, err
 	}
@@ -258,6 +268,9 @@ func (r *RBACRepository) DeleteRole(ctx context.Context, id int64) error {
 	role, err := r.GetRole(ctx, id)
 	if err != nil {
 		return err
+	}
+	if role.Code == adminRoleCode {
+		return domain.ErrAdminRoleImmutable
 	}
 	if role.IsSystem {
 		return domain.ErrSystemRole
@@ -298,7 +311,7 @@ func (r *RBACRepository) CountUsersWithRole(ctx context.Context, roleCode string
 }
 
 // ListUserRoles returns the global role assignments of a user.
-func (r *RBACRepository) ListUserRoles(ctx context.Context, userID int64) ([]domain.UserRole, error) {
+func (r *RBACRepository) ListUserRoles(ctx context.Context, userID string) ([]domain.UserRole, error) {
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT ur.user_id, ur.role_id, r.code, r.name, ur.assigned_by, ur.assigned_at
 		 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
@@ -311,14 +324,14 @@ func (r *RBACRepository) ListUserRoles(ctx context.Context, userID int64) ([]dom
 	for rows.Next() {
 		var (
 			ur       domain.UserRole
-			assigned sql.NullInt64
+			assigned sql.NullString
 			at       any
 		)
 		if err := rows.Scan(&ur.UserID, &ur.RoleID, &ur.RoleCode, &ur.RoleName, &assigned, &at); err != nil {
 			return nil, fmt.Errorf("storage: scan user role: %w", err)
 		}
 		if assigned.Valid {
-			v := assigned.Int64
+			v := assigned.String
 			ur.AssignedBy = &v
 		}
 		ur.AssignedAt, err = toTime(at)
@@ -335,7 +348,7 @@ func (r *RBACRepository) ListUserRoles(ctx context.Context, userID int64) ([]dom
 
 // SetUserRoles replaces the global role assignments of a user. Unknown
 // role IDs are rejected before any write.
-func (r *RBACRepository) SetUserRoles(ctx context.Context, userID int64, roleIDs []int64, assignedBy int64) error {
+func (r *RBACRepository) SetUserRoles(ctx context.Context, userID string, roleIDs []int64, assignedBy string) error {
 	for _, roleID := range roleIDs {
 		var exists int
 		if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM roles WHERE id = ?`, roleID).Scan(&exists); err != nil {
@@ -358,7 +371,7 @@ func (r *RBACRepository) SetUserRoles(ctx context.Context, userID int64, roleIDs
 	for _, roleID := range roleIDs {
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO user_roles (user_id, role_id, assigned_by, assigned_at) VALUES (?, ?, ?, ?)`,
-			userID, roleID, nullableInt64(assignedBy), now)
+			userID, roleID, nullableUserID(assignedBy), now)
 		if err != nil {
 			return fmt.Errorf("storage: assign role: %w", err)
 		}
@@ -372,7 +385,7 @@ func (r *RBACRepository) SetUserRoles(ctx context.Context, userID int64, roleIDs
 // EffectivePermissions returns the union of the permissions granted by
 // every role assigned to the user. The result is always computed fresh
 // from the database, so revocations take effect immediately.
-func (r *RBACRepository) EffectivePermissions(ctx context.Context, userID int64) ([]string, error) {
+func (r *RBACRepository) EffectivePermissions(ctx context.Context, userID string) ([]string, error) {
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT DISTINCT rp.permission_code
 		 FROM role_permissions rp
@@ -399,7 +412,7 @@ func (r *RBACRepository) EffectivePermissions(ctx context.Context, userID int64)
 
 // HasPermission reports whether the user's effective permissions include
 // the given code.
-func (r *RBACRepository) HasPermission(ctx context.Context, userID int64, code string) (bool, error) {
+func (r *RBACRepository) HasPermission(ctx context.Context, userID string, code string) (bool, error) {
 	var one int
 	err := r.db.QueryRowContext(ctx,
 		`SELECT 1
@@ -417,9 +430,9 @@ func (r *RBACRepository) HasPermission(ctx context.Context, userID int64, code s
 }
 
 // SearchUsers performs a case-insensitive paginated search by display
-// name, plus an exact ID match when the query is numeric. It returns the
-// page of users and the total number of matches. The users table carries
-// no PII (no emails, tokens, or provider columns).
+// name, plus an exact ID match when the query is a canonical UUIDv4. It
+// returns the page of users and the total number of matches. The users
+// table carries no PII (no emails, tokens, or provider columns).
 func (r *RBACRepository) SearchUsers(ctx context.Context, query string, page, size int) ([]domain.User, int, error) {
 	query = strings.TrimSpace(query)
 	where := ""
@@ -427,10 +440,12 @@ func (r *RBACRepository) SearchUsers(ctx context.Context, query string, page, si
 	if query != "" {
 		where = ` WHERE LOWER(display_name) LIKE ?`
 		args = append(args, "%"+strings.ToLower(query)+"%")
-		// Numeric queries also match the exact internal ID.
-		if numeric, err := strconv.ParseInt(query, 10, 64); err == nil {
+		// Canonical UUID queries also match the exact internal ID. The
+		// UUID check also keeps PostgreSQL from rejecting non-UUID text
+		// compared against its UUID column.
+		if domain.IsValidUserID(query) {
 			where += ` OR id = ?`
-			args = append(args, numeric)
+			args = append(args, query)
 		}
 	}
 	var total int
@@ -462,14 +477,14 @@ func (r *RBACRepository) SearchUsers(ctx context.Context, query string, page, si
 // EnsureUserRoleByCode grants a role to an account by role code. It returns
 // true when a new assignment row was created and false when the account
 // already held the role (idempotent).
-func (r *RBACRepository) EnsureUserRoleByCode(ctx context.Context, userID int64, roleCode string, assignedBy int64) (bool, error) {
+func (r *RBACRepository) EnsureUserRoleByCode(ctx context.Context, userID string, roleCode string, assignedBy string) (bool, error) {
 	role, err := r.GetRoleByCode(ctx, roleCode)
 	if err != nil {
 		return false, err
 	}
 	_, err = r.db.ExecContext(ctx,
 		`INSERT INTO user_roles (user_id, role_id, assigned_by, assigned_at) VALUES (?, ?, ?, ?)`,
-		userID, role.ID, nullableInt64(assignedBy), ts(time.Now().UTC()))
+		userID, role.ID, nullableUserID(assignedBy), ts(time.Now().UTC()))
 	if err != nil {
 		if isUniqueViolation(err) {
 			return false, nil
@@ -481,7 +496,7 @@ func (r *RBACRepository) EnsureUserRoleByCode(ctx context.Context, userID int64,
 
 // RemoveUserRoleByCode removes one global role assignment from an account
 // by role code. It returns true when an assignment row was removed.
-func (r *RBACRepository) RemoveUserRoleByCode(ctx context.Context, userID int64, roleCode string) (bool, error) {
+func (r *RBACRepository) RemoveUserRoleByCode(ctx context.Context, userID string, roleCode string) (bool, error) {
 	role, err := r.GetRoleByCode(ctx, roleCode)
 	if err != nil {
 		return false, err
@@ -506,7 +521,7 @@ func (r *RBACRepository) EnsureUserRoleByProviderIdentity(ctx context.Context, p
 	if err := domain.ValidateProvider(provider); err != nil {
 		return false, err
 	}
-	var userID int64
+	var userID string
 	err := r.db.QueryRowContext(ctx,
 		`SELECT user_id FROM user_identities WHERE provider = ? AND provider_user_id = ?`,
 		provider, providerUserID).Scan(&userID)
@@ -616,9 +631,9 @@ func nullableString(s string) any {
 	return s
 }
 
-// nullableInt64 maps a zero ID onto SQL NULL (no assigner).
-func nullableInt64(v int64) any {
-	if v == 0 {
+// nullableUserID maps an empty ID onto SQL NULL (no assigner).
+func nullableUserID(v string) any {
+	if v == "" {
 		return nil
 	}
 	return v

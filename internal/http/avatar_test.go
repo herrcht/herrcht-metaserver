@@ -93,8 +93,14 @@ func TestAvatarPreviewRejectsInvalidInput(t *testing.T) {
 func TestAvatarUserEndpoint(t *testing.T) {
 	rig := newTestRig(t)
 
-	// Unknown IDs answer 404 (both malformed and nonexistent).
-	for _, path := range []string{"/api/v1/avatars/not-a-number", "/api/v1/avatars/0", "/api/v1/avatars/-3", "/api/v1/avatars/9999"} {
+	// Unknown IDs answer 404 (both malformed and nonexistent UUIDs).
+	for _, path := range []string{
+		"/api/v1/avatars/not-a-uuid",
+		"/api/v1/avatars/0",
+		"/api/v1/avatars/1",
+		"/api/v1/avatars/00000000-0000-0000-0000-000000000000",
+		"/api/v1/avatars/11111111-1111-4111-8111-111111111111",
+	} {
 		rec := httptest.NewRecorder()
 		rig.handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusNotFound {
@@ -105,10 +111,11 @@ func TestAvatarUserEndpoint(t *testing.T) {
 	// The registered account's avatar renders for anyone (no PII is
 	// exposed: only combinatorial catalog parts).
 	cookies, csrf := loggedIn(t, rig)
+	userID := onlyUserID(t, rig)
 	userRec := httptest.NewRecorder()
-	rig.handler.ServeHTTP(userRec, httptest.NewRequest(http.MethodGet, "/api/v1/avatars/1", nil))
+	rig.handler.ServeHTTP(userRec, httptest.NewRequest(http.MethodGet, "/api/v1/avatars/"+userID, nil))
 	if userRec.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/avatars/1 = %d, want %d", userRec.Code, http.StatusOK)
+		t.Fatalf("GET /api/v1/avatars/%s = %d, want %d", userID, userRec.Code, http.StatusOK)
 	}
 	if ct := userRec.Header().Get("Content-Type"); ct != "image/svg+xml" {
 		t.Errorf("Content-Type = %q, want image/svg+xml", ct)
@@ -124,7 +131,7 @@ func TestAvatarUserEndpoint(t *testing.T) {
 			"mouth": "neutral", "headgear": "none", "accent": "slate",
 		}}, nil)
 	updated := httptest.NewRecorder()
-	rig.handler.ServeHTTP(updated, httptest.NewRequest(http.MethodGet, "/api/v1/avatars/1", nil))
+	rig.handler.ServeHTTP(updated, httptest.NewRequest(http.MethodGet, "/api/v1/avatars/"+userID, nil))
 	if updated.Code != http.StatusOK {
 		t.Fatalf("updated avatar status = %d, want %d", updated.Code, http.StatusOK)
 	}

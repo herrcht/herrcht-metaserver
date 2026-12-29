@@ -88,9 +88,10 @@ curl http://localhost:8080/readyz    # readiness -> 200 {"status":"ready"} (data
 
 The service ships a minimal server-rendered UI (stdlib `html/template` + `embed.FS`, no build step):
 
-- `GET /` — status page: sign-in pill when unauthenticated; the internal profile (display name + generated SVG avatar) and a CSRF-protected logout button when authenticated.
+- `GET /` — status page with the shared header account menu: authenticated users see a circular avatar + display name trigger (dropdown: Account settings, Preferences, Sign out) and their internal profile; anonymous visitors see a user-circle icon button (dropdown: Preferences, Sign in).
 - `GET /login` — provider buttons with `return_to` propagation; unconfigured providers are shown as disabled.
-- `GET /account` — account editor: read-only monospace account ID with copy action and role badge, display name, **Preferences** (segmented light/dark/system theme and English/Portuguese language controls), combinatorial avatar selector with live preview (two columns on desktop with a sticky preview and circular color swatches for background, accent, and skin tone), linked-provider management (link/unlink Google & Discord), session logout, and account deletion.
+- `GET /preferences` — standalone preferences page available logged out and logged in: segmented light/dark/system theme and English/Portuguese language controls. Anonymous choices persist in `localStorage`, cookies, and SSR; signed-in choices still sync to the account profile.
+- `GET /account` — account editor: Profile (read-only monospace UUIDv4 with copy action and role badge, display name), Avatar (combinatorial selector with live preview, two columns on desktop with a sticky preview and circular color swatches for background, accent, and skin tone), Linked accounts (Google & Discord link/unlink), Session logout, and Danger Zone account deletion.
 
 Avatars combine 8 backgrounds × 6 heads × 6 eyes × 6 mouths × 7 headgear × 8 accents × 8 skin tones (774,144 combinations). Configurations saved before skin tones existed remain valid and render with the default `sand` tone.
 
@@ -111,19 +112,19 @@ The underlying API:
 | `GET` | `/api/v1/avatars/preview` | Renders a catalog avatar selection as `image/svg+xml` |
 | `GET` | `/api/v1/avatars/{userID}` | Renders an account's stored avatar |
 
-Global RBAC completes the auth milestone: every privileged action is an explicit permission, grouped into roles (`USER`, `MODERATOR`, `ADMIN` are built-in and protected) and assigned globally to accounts. The `/admin/rbac` page (admin navigation only) provides role CRUD and user lookup/assignment; the API lives under `/api/v1/admin/*` behind `auth.RequirePermission` middleware, with anti-lockout rules (the `ADMIN` role can never be stripped from the last admin, nor lose its role-management permissions) and zero-PII audit logging. The first administrators can be bootstrapped via the `ADMIN_ALLOWLIST` configuration (`provider:subject` entries).
+Global RBAC completes the auth milestone: every privileged action is an explicit permission, grouped into roles (`USER`, `MODERATOR`, `ADMIN` are built-in) and assigned globally to accounts. The `/admin/rbac` page (admin navigation only) provides role CRUD and user lookup/assignment; the API lives under `/api/v1/admin/*` behind `auth.RequirePermission` middleware, with anti-lockout rules (the built-in `ADMIN` role is strictly immutable — rename/modify/delete answer `403` — and can never be stripped from the last admin) and zero-PII audit logging. The first administrators can be bootstrapped via the `ADMIN_ALLOWLIST` configuration (`provider:subject` entries). Account identifiers are canonical lowercase UUIDv4 values.
 
 Administrators can also be promoted or revoked from the command line against the configured database (`DB_DRIVER` / `DB_DSN`, including `.env`):
 
 ```bash
-# Promote the internal account ID shown on /account to ADMIN (adds ADMIN alongside USER)
-go run ./cmd/metaserver admin 1
+# Promote the internal account UUID shown on /account to ADMIN (adds ADMIN alongside USER)
+go run ./cmd/metaserver admin 11111111-1111-4111-8111-111111111111
 
 # Revoke ADMIN and ensure the account remains a normal USER
-go run ./cmd/metaserver admin --revoke 1
+go run ./cmd/metaserver admin --revoke 11111111-1111-4111-8111-111111111111
 ```
 
-With a built binary, the same commands are `./bin/metaserver admin <account-id>` and `./bin/metaserver admin --revoke <account-id>`. The identifier must be a positive integer; unknown accounts and invalid identifiers fail with a clear message and a non-zero exit code.
+With a built binary, the same commands are `./bin/metaserver admin <account-uuid>` and `./bin/metaserver admin --revoke <account-uuid>`. The identifier must be a canonical lowercase UUIDv4; legacy numeric identifiers, unknown accounts, and invalid UUIDs fail with a clear message and a non-zero exit code.
 
 To enable a provider, set its OIDC client credentials and the cookie secret:
 

@@ -3,7 +3,6 @@ package http
 import (
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/herrcht/herrcht-metaserver/internal/auth"
 	"github.com/herrcht/herrcht-metaserver/internal/domain"
@@ -192,7 +191,7 @@ func profileResponse(profile *auth.ProfileView) map[string]any {
 		"id":                 profile.UserID,
 		"display_name":       profile.DisplayName,
 		"avatar_config":      profile.AvatarConfig,
-		"avatar_url":         "/api/v1/avatars/" + strconv.FormatInt(profile.UserID, 10),
+		"avatar_url":         "/api/v1/avatars/" + profile.UserID,
 		"linked_providers":   profile.LinkedProviders,
 		"theme_preference":   profile.ThemePreference,
 		"preferred_language": profile.Language,

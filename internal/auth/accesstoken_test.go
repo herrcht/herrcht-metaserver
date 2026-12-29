@@ -10,6 +10,11 @@ import (
 	"time"
 )
 
+const (
+	testAccessUUID1 = "11111111-1111-4111-8111-111111111111"
+	testAccessUUID2 = "22222222-2222-4222-8222-222222222222"
+)
+
 func newTestSigner(t *testing.T) *AccessTokenSigner {
 	t.Helper()
 	signer, err := NewAccessTokenSigner(testCookieSecret)
@@ -23,7 +28,7 @@ func TestAccessTokenSignVerifyRoundTrip(t *testing.T) {
 	signer := newTestSigner(t)
 	now := baseTestTime
 
-	token, err := signer.Sign(42, now, 15*time.Minute)
+	token, err := signer.Sign(testAccessUUID1, now, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("Sign() returned error: %v", err)
 	}
@@ -31,8 +36,8 @@ func TestAccessTokenSignVerifyRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Verify() returned error: %v", err)
 	}
-	if userID != 42 {
-		t.Errorf("userID = %d, want 42", userID)
+	if userID != testAccessUUID1 {
+		t.Errorf("userID = %q, want %q", userID, testAccessUUID1)
 	}
 
 	// The claims are minimal: iss, sub, iat, exp only.
@@ -47,8 +52,8 @@ func TestAccessTokenSignVerifyRoundTrip(t *testing.T) {
 	if claims["iss"] != accessTokenIssuer {
 		t.Errorf("iss = %v, want %q", claims["iss"], accessTokenIssuer)
 	}
-	if claims["sub"] != "42" {
-		t.Errorf("sub = %v, want \"42\"", claims["sub"])
+	if claims["sub"] != testAccessUUID1 {
+		t.Errorf("sub = %v, want %q", claims["sub"], testAccessUUID1)
 	}
 }
 
@@ -56,7 +61,7 @@ func TestAccessTokenExpired(t *testing.T) {
 	signer := newTestSigner(t)
 	now := baseTestTime
 
-	token, err := signer.Sign(7, now, 15*time.Minute)
+	token, err := signer.Sign(testAccessUUID2, now, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("Sign() returned error: %v", err)
 	}
@@ -73,7 +78,7 @@ func TestAccessTokenExpired(t *testing.T) {
 
 func TestAccessTokenTamperedSignature(t *testing.T) {
 	signer := newTestSigner(t)
-	token, err := signer.Sign(7, baseTestTime, time.Hour)
+	token, err := signer.Sign(testAccessUUID2, baseTestTime, time.Hour)
 	if err != nil {
 		t.Fatalf("Sign() returned error: %v", err)
 	}
@@ -96,7 +101,7 @@ func TestAccessTokenWrongKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewAccessTokenSigner() returned error: %v", err)
 	}
-	token, err := other.Sign(7, baseTestTime, time.Hour)
+	token, err := other.Sign(testAccessUUID2, baseTestTime, time.Hour)
 	if err != nil {
 		t.Fatalf("Sign() returned error: %v", err)
 	}
@@ -112,7 +117,7 @@ func TestAccessTokenRejectsForeignIssuer(t *testing.T) {
 	header := base64RawEncode(t, map[string]string{"alg": "HS256", "typ": "JWT"})
 	payload := base64RawEncode(t, map[string]any{
 		"iss": "some-other-service",
-		"sub": "7",
+		"sub": testAccessUUID2,
 		"iat": baseTestTime.Unix(),
 		"exp": baseTestTime.Add(time.Hour).Unix(),
 	})
@@ -129,24 +134,35 @@ func TestAccessTokenRejectsForeignIssuer(t *testing.T) {
 func TestAccessTokenRejectsMalformedAndHostileHeaders(t *testing.T) {
 	signer := newTestSigner(t)
 	for name, token := range map[string]string{
-		"not a token":     "abc",
-		"two segments":    "a.b",
-		"four segments":   "a.b.c.d",
-		"empty segments":  "...",
-		"invalid base64":  "!!!.???.***",
-		"alg none":        forgeHeaderToken(t, signer, map[string]string{"alg": "none", "typ": "JWT"}),
-		"alg HS512":       forgeHeaderToken(t, signer, map[string]string{"alg": "HS512", "typ": "JWT"}),
-		"alg RS256":       forgeHeaderToken(t, signer, map[string]string{"alg": "RS256", "typ": "JWT"}),
-		"non-numeric sub": forgeClaimsToken(t, signer, map[string]any{"sub": "admin", "exp": baseTestTime.Add(time.Hour).Unix()}),
-		"negative sub":    forgeClaimsToken(t, signer, map[string]any{"sub": "-1", "exp": baseTestTime.Add(time.Hour).Unix()}),
-		"exp before iat":  forgeClaimsToken(t, signer, map[string]any{"sub": "7", "iat": baseTestTime.Unix(), "exp": baseTestTime.Add(-time.Hour).Unix()}),
-		"missing exp":     forgeClaimsToken(t, signer, map[string]any{"sub": "7", "iat": baseTestTime.Unix()}),
+		"not a token":    "abc",
+		"two segments":   "a.b",
+		"four segments":  "a.b.c.d",
+		"empty segments": "...",
+		"invalid base64": "!!!.???.***",
+		"alg none":       forgeHeaderToken(t, signer, map[string]string{"alg": "none", "typ": "JWT"}),
+		"alg HS512":      forgeHeaderToken(t, signer, map[string]string{"alg": "HS512", "typ": "JWT"}),
+		"alg RS256":      forgeHeaderToken(t, signer, map[string]string{"alg": "RS256", "typ": "JWT"}),
+		"non-uuid sub":   forgeClaimsToken(t, signer, map[string]any{"sub": "admin", "exp": baseTestTime.Add(time.Hour).Unix()}),
+		"legacy int sub": forgeClaimsToken(t, signer, map[string]any{"sub": "7", "exp": baseTestTime.Add(time.Hour).Unix()}),
+		"negative sub":   forgeClaimsToken(t, signer, map[string]any{"sub": "-1", "exp": baseTestTime.Add(time.Hour).Unix()}),
+		"nil uuid sub":   forgeClaimsToken(t, signer, map[string]any{"sub": "00000000-0000-0000-0000-000000000000", "exp": baseTestTime.Add(time.Hour).Unix()}),
+		"exp before iat": forgeClaimsToken(t, signer, map[string]any{"sub": testAccessUUID2, "iat": baseTestTime.Unix(), "exp": baseTestTime.Add(-time.Hour).Unix()}),
+		"missing exp":    forgeClaimsToken(t, signer, map[string]any{"sub": testAccessUUID2, "iat": baseTestTime.Unix()}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := signer.Verify(token, baseTestTime); !errors.Is(err, ErrTokenInvalid) {
 				t.Errorf("Verify(%s) = %v, want ErrTokenInvalid", name, err)
 			}
 		})
+	}
+}
+
+func TestAccessTokenSignRejectsInvalidUserID(t *testing.T) {
+	signer := newTestSigner(t)
+	for _, id := range []string{"", "7", "00000000-0000-0000-0000-000000000000", "11111111-1111-4111-8111-11111111111A"} {
+		if _, err := signer.Sign(id, baseTestTime, time.Hour); err == nil {
+			t.Errorf("Sign(%q) = nil, want invalid user ID error", id)
+		}
 	}
 }
 
@@ -163,7 +179,7 @@ func forgeHeaderToken(t *testing.T, signer *AccessTokenSigner, header map[string
 	t.Helper()
 	payload := base64RawEncode(t, map[string]any{
 		"iss": accessTokenIssuer,
-		"sub": "7",
+		"sub": testAccessUUID2,
 		"iat": baseTestTime.Unix(),
 		"exp": baseTestTime.Add(time.Hour).Unix(),
 	})

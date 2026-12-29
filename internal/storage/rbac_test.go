@@ -136,26 +136,12 @@ func TestRBACRegistrationAssignsDefaultRole(t *testing.T) {
 }
 
 func TestRBACMigrationBackfillsExistingUsers(t *testing.T) {
-	// Simulate a database created before migration 005: users exist, no
-	// RBAC tables, version 4 recorded.
+	// Simulate a database created before migration 005: users exist with
+	// integer IDs, no RBAC tables, version 4 recorded.
 	db := openTestDB(t)
 	ctx := context.Background()
+	resetToSchemaVersion(t, db, 4)
 
-	if _, err := db.ExecContext(ctx, `DROP TABLE user_roles`); err != nil {
-		t.Fatalf("drop user_roles: %v", err)
-	}
-	if _, err := db.ExecContext(ctx, `DROP TABLE role_permissions`); err != nil {
-		t.Fatalf("drop role_permissions: %v", err)
-	}
-	if _, err := db.ExecContext(ctx, `DROP TABLE roles`); err != nil {
-		t.Fatalf("drop roles: %v", err)
-	}
-	if _, err := db.ExecContext(ctx, `DROP TABLE permissions`); err != nil {
-		t.Fatalf("drop permissions: %v", err)
-	}
-	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version >= 5`); err != nil {
-		t.Fatalf("delete migration 5 record: %v", err)
-	}
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO users (id, display_name, avatar_config) VALUES (10, 'Legacy User', '{}')`); err != nil {
 		t.Fatalf("insert legacy user: %v", err)
@@ -165,12 +151,17 @@ func TestRBACMigrationBackfillsExistingUsers(t *testing.T) {
 		t.Fatalf("Migrate() from pre-005 schema returned error: %v", err)
 	}
 
-	// The pre-existing user was backfilled into the USER role.
-	var roleCode string
-	err := db.QueryRow(`SELECT r.code FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = 10`).
-		Scan(&roleCode)
+	// The pre-existing user was remapped to a UUID and backfilled into USER.
+	var userID, roleCode string
+	err := db.QueryRow(`SELECT u.id, r.code FROM users u
+		JOIN user_roles ur ON ur.user_id = u.id
+		JOIN roles r ON r.id = ur.role_id
+		WHERE u.display_name = 'Legacy User'`).Scan(&userID, &roleCode)
 	if err != nil {
 		t.Fatalf("query backfilled role: %v", err)
+	}
+	if !domain.IsValidUserID(userID) {
+		t.Errorf("migrated user id = %q, want UUIDv4", userID)
 	}
 	if roleCode != "USER" {
 		t.Errorf("backfilled role = %q, want USER", roleCode)
@@ -245,8 +236,11 @@ func TestRBACRoleCRUD(t *testing.T) {
 	if err := db.QueryRow(`SELECT id FROM roles WHERE code = 'ADMIN'`).Scan(&adminID); err != nil {
 		t.Fatalf("query admin role: %v", err)
 	}
-	if err := repo.DeleteRole(ctx, adminID); !errors.Is(err, domain.ErrSystemRole) {
-		t.Errorf("DeleteRole(ADMIN) = %v, want domain.ErrSystemRole", err)
+	if err := repo.DeleteRole(ctx, adminID); !errors.Is(err, domain.ErrAdminRoleImmutable) {
+		t.Errorf("DeleteRole(ADMIN) = %v, want domain.ErrAdminRoleImmutable", err)
+	}
+	if _, err := repo.UpdateRole(ctx, adminID, "Renamed Admin", "", 0, nil); !errors.Is(err, domain.ErrAdminRoleImmutable) {
+		t.Errorf("UpdateRole(ADMIN) = %v, want domain.ErrAdminRoleImmutable", err)
 	}
 
 	// Assigned non-system roles are protected.
@@ -258,7 +252,7 @@ func TestRBACRoleCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateRole() returned error: %v", err)
 	}
-	if err := repo.SetUserRoles(ctx, user.ID, []int64{assigned.ID}, 0); err != nil {
+	if err := repo.SetUserRoles(ctx, user.ID, []int64{assigned.ID}, ""); err != nil {
 		t.Fatalf("SetUserRoles() returned error: %v", err)
 	}
 	if err := repo.DeleteRole(ctx, assigned.ID); !errors.Is(err, domain.ErrRoleInUse) {
@@ -301,7 +295,7 @@ func TestRBACUserRolesAndEffectivePermissions(t *testing.T) {
 	}
 
 	// Assign two roles: the effective set is the union.
-	if err := repo.SetUserRoles(ctx, user.ID, []int64{modID, adminID}, 0); err != nil {
+	if err := repo.SetUserRoles(ctx, user.ID, []int64{modID, adminID}, ""); err != nil {
 		t.Fatalf("SetUserRoles() returned error: %v", err)
 	}
 	perms, err = repo.EffectivePermissions(ctx, user.ID)
@@ -324,7 +318,7 @@ func TestRBACUserRolesAndEffectivePermissions(t *testing.T) {
 	}
 
 	// Unknown role IDs are rejected before any write.
-	if err := repo.SetUserRoles(ctx, user.ID, []int64{adminID, 99999}, 0); !errors.Is(err, domain.ErrRoleNotFound) {
+	if err := repo.SetUserRoles(ctx, user.ID, []int64{adminID, 99999}, ""); !errors.Is(err, domain.ErrRoleNotFound) {
 		t.Errorf("SetUserRoles(unknown role) = %v, want domain.ErrRoleNotFound", err)
 	}
 	// The previous assignments survived the rejected update.
@@ -337,7 +331,7 @@ func TestRBACUserRolesAndEffectivePermissions(t *testing.T) {
 	}
 
 	// Replacing with an empty set revokes everything immediately.
-	if err := repo.SetUserRoles(ctx, user.ID, nil, 0); err != nil {
+	if err := repo.SetUserRoles(ctx, user.ID, nil, ""); err != nil {
 		t.Fatalf("SetUserRoles(empty) returned error: %v", err)
 	}
 	has, err = repo.HasPermission(ctx, user.ID, "ROLE_VIEW")
@@ -352,11 +346,14 @@ func TestRBACSearchUsers(t *testing.T) {
 	accounts := NewAccountRepository(db)
 
 	names := []string{"Ada Lovelace", "ada lovelace", "Grace Hopper", "Alan Turing"}
+	createdIDs := make([]string, 0, len(names))
 	for i, name := range names {
-		if _, _, err := accounts.CreateUserWithIdentity(ctx, domain.ProviderGoogle,
-			"search-sub-"+string(rune('a'+i)), name, testAvatarConfig); err != nil {
+		created, _, err := accounts.CreateUserWithIdentity(ctx, domain.ProviderGoogle,
+			"search-sub-"+string(rune('a'+i)), name, testAvatarConfig)
+		if err != nil {
 			t.Fatalf("CreateUserWithIdentity(%q) returned error: %v", name, err)
 		}
+		createdIDs = append(createdIDs, created.ID)
 	}
 
 	// Case-insensitive display name search.
@@ -368,29 +365,49 @@ func TestRBACSearchUsers(t *testing.T) {
 		t.Errorf("SearchUsers(ADA) = %d users (total %d), want 2", len(users), total)
 	}
 
-	// Exact ID match.
+	// Exact UUID match.
+	targetID := createdIDs[0]
+	users, total, err = repo.SearchUsers(ctx, targetID, 0, 20)
+	if err != nil {
+		t.Fatalf("SearchUsers(%q) returned error: %v", targetID, err)
+	}
+	if total != 1 || len(users) != 1 || users[0].ID != targetID {
+		t.Errorf("SearchUsers(%q) = %+v (total %d), want exactly that user", targetID, users, total)
+	}
+
+	// A legacy numeric query never matches a UUID ID.
 	users, total, err = repo.SearchUsers(ctx, "1", 0, 20)
 	if err != nil {
 		t.Fatalf("SearchUsers(1) returned error: %v", err)
 	}
-	if total != 1 || len(users) != 1 || users[0].ID != 1 {
-		t.Errorf("SearchUsers(1) = %+v (total %d), want exactly user 1", users, total)
+	if total != 0 || len(users) != 0 {
+		t.Errorf("SearchUsers(1) = %+v (total %d), want no match", users, total)
 	}
 
-	// Pagination.
-	users, total, err = repo.SearchUsers(ctx, "", 0, 2)
+	// Pagination returns disjoint pages that cover the full catalog.
+	page0, total, err := repo.SearchUsers(ctx, "", 0, 2)
 	if err != nil {
 		t.Fatalf("SearchUsers(page 0) returned error: %v", err)
 	}
-	if total != 4 || len(users) != 2 {
-		t.Errorf("SearchUsers(page 0, size 2) = %d users (total %d), want 2 of 4", len(users), total)
+	if total != 4 || len(page0) != 2 {
+		t.Errorf("SearchUsers(page 0, size 2) = %d users (total %d), want 2 of 4", len(page0), total)
 	}
-	users, _, err = repo.SearchUsers(ctx, "", 1, 2)
+	page1, _, err := repo.SearchUsers(ctx, "", 1, 2)
 	if err != nil {
 		t.Fatalf("SearchUsers(page 1) returned error: %v", err)
 	}
-	if len(users) != 2 || users[0].ID == 1 {
-		t.Errorf("SearchUsers(page 1) = %+v, want the second page", users)
+	if len(page1) != 2 {
+		t.Fatalf("SearchUsers(page 1, size 2) = %d users, want 2", len(page1))
+	}
+	seen := map[string]bool{}
+	for _, u := range append(page0, page1...) {
+		if seen[u.ID] {
+			t.Errorf("pagination returned duplicate user %q", u.ID)
+		}
+		seen[u.ID] = true
+	}
+	if len(seen) != 4 {
+		t.Errorf("pagination covered %d distinct users, want 4", len(seen))
 	}
 
 	// No matches.
@@ -415,7 +432,7 @@ func TestRBACListRolesDetailed(t *testing.T) {
 	if err := db.QueryRow(`SELECT id FROM roles WHERE code = 'USER'`).Scan(&userRoleID); err != nil {
 		t.Fatalf("query user role: %v", err)
 	}
-	if err := repo.SetUserRoles(ctx, user.ID, []int64{userRoleID}, 0); err != nil {
+	if err := repo.SetUserRoles(ctx, user.ID, []int64{userRoleID}, ""); err != nil {
 		t.Fatalf("SetUserRoles() returned error: %v", err)
 	}
 

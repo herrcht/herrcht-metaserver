@@ -6,6 +6,7 @@
 	<meta name="csrf-token" content="{{.CSRFToken}}">
 	<title>{{.Bundle.T "admin.title"}}</title>
 	<link rel="stylesheet" href="/static/style.css">
+	{{template "head_theme" .}}
 </head>
 <body>
 	{{template "header" .}}

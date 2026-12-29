@@ -6,17 +6,7 @@
 	<meta name="csrf-token" content="{{.CSRFToken}}">
 	<title>{{.Bundle.T "login.title"}}</title>
 	<link rel="stylesheet" href="/static/style.css">
-	{{if not .Authed}}<script>
-		// Apply the stored anonymous theme before first paint (no FOUC).
-		(function () {
-			try {
-				var stored = localStorage.getItem('metaserver_theme');
-				if (stored === 'light' || stored === 'dark' || stored === 'system') {
-					document.documentElement.setAttribute('data-theme', stored);
-				}
-			} catch (err) { /* storage unavailable: keep the server theme */ }
-		})();
-	</script>{{end}}
+	{{template "head_theme" .}}
 </head>
 <body>
 	{{template "header" .}}

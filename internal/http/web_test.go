@@ -28,11 +28,23 @@ func TestWebHomeUnauthenticated(t *testing.T) {
 	if !strings.Contains(body, `href="/login"`) || !strings.Contains(body, "Sign in") {
 		t.Errorf("unauthenticated home page is missing the sign-in link")
 	}
-	if strings.Contains(body, "Log out") {
-		t.Errorf("unauthenticated home page renders the logout form")
+	if strings.Contains(body, `class="account-name"`) || strings.Contains(body, `id="logout-form"`) {
+		t.Errorf("unauthenticated home page renders an authenticated header")
 	}
 	if strings.Contains(body, "Ada Lovelace") {
 		t.Errorf("unauthenticated home page renders a profile")
+	}
+	// The signed-out header exposes the user-circle icon menu with
+	// Preferences and Sign in.
+	for _, fragment := range []string{
+		`class="icon-button account-trigger"`,
+		`class="user-circle-icon"`,
+		`href="/preferences"`,
+		`class="menu-dropdown menu-dropdown-end"`,
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("unauthenticated header is missing %q", fragment)
+		}
 	}
 }
 
@@ -61,21 +73,39 @@ func TestWebHomeAuthenticated(t *testing.T) {
 	if !strings.Contains(body, "Ada Lovelace") {
 		t.Errorf("home page is missing the display name")
 	}
-	// The avatar is the deterministic internal SVG endpoint.
-	if !strings.Contains(body, `<img src="/api/v1/avatars/1"`) {
-		t.Errorf("home page is missing the internal avatar img: %s", body)
+	userID := onlyUserID(t, rig)
+	// Both the header and the home profile use the same circular avatar
+	// endpoint keyed by the account UUID.
+	if !strings.Contains(body, `<img class="header-avatar" src="/api/v1/avatars/`+userID+`"`) {
+		t.Errorf("home page header is missing the internal avatar img: %s", body)
+	}
+	if !strings.Contains(body, `<img class="avatar-preview avatar-home" src="/api/v1/avatars/`+userID+`"`) {
+		t.Errorf("home page profile is missing the circular internal avatar img")
 	}
 	// No external provider avatar URLs are rendered anymore.
 	if strings.Contains(body, "example.com/avatar.png") || strings.Contains(body, "cdn.discordapp.com") {
 		t.Errorf("home page renders an external provider avatar")
 	}
-	// The account settings link and the logout form with the injected
-	// CSRF meta tag are present.
-	if !strings.Contains(body, `href="/account"`) {
-		t.Errorf("home page is missing the account settings link")
+	// The authenticated header trigger carries only the avatar and the
+	// display name (no literal "Account" label), and its dropdown links
+	// to Account settings, Preferences, and Sign out.
+	for _, fragment := range []string{
+		`class="account-trigger"`,
+		`class="account-name">Ada Lovelace</span>`,
+		`href="/account">Account settings</a>`,
+		`href="/preferences">Preferences</a>`,
+		`id="logout-form" class="menu-form" data-logout-form`,
+		`>Sign out</button>`,
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("authenticated header is missing %q", fragment)
+		}
 	}
-	if !strings.Contains(body, `id="logout-form"`) || !strings.Contains(body, "Log out") {
-		t.Errorf("home page is missing the logout form")
+	if strings.Contains(body, `class="account-pill"`) {
+		t.Errorf("authenticated header still renders the old Account pill")
+	}
+	if strings.Contains(body, `>Account</`) || strings.Contains(body, `>Conta</`) {
+		t.Errorf("authenticated header renders a literal Account trigger label")
 	}
 	if !strings.Contains(body, `name="csrf-token" content="`+csrf.Value+`"`) {
 		t.Errorf("home page does not inject the CSRF token meta tag")
@@ -99,7 +129,7 @@ func TestWebHomeClearsStaleCookie(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
 	}
-	if strings.Contains(rec.Body.String(), "Log out") {
+	if strings.Contains(rec.Body.String(), `class="account-name"`) || strings.Contains(rec.Body.String(), `id="logout-form"`) {
 		t.Errorf("stale session rendered as authenticated")
 	}
 	found := false
@@ -271,11 +301,12 @@ func TestWebAccountPageAuthenticated(t *testing.T) {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
 	}
 	body := rec.Body.String()
+	userID := onlyUserID(t, rig)
 	// Profile, avatar, and the embedded part catalog.
 	if !strings.Contains(body, "Ada Lovelace") {
 		t.Errorf("account page is missing the display name")
 	}
-	if !strings.Contains(body, `src="/api/v1/avatars/1"`) {
+	if !strings.Contains(body, `src="/api/v1/avatars/`+userID+`"`) {
 		t.Errorf("account page is missing the avatar img")
 	}
 	if !strings.Contains(body, "AVATAR_CATALOG") {
@@ -302,8 +333,8 @@ func TestWebAccountPageAuthenticated(t *testing.T) {
 	if !strings.Contains(body, `id="delete-account"`) || !strings.Contains(body, "Delete account") {
 		t.Errorf("account page is missing the delete account action")
 	}
-	if !strings.Contains(body, `id="logout-form"`) {
-		t.Errorf("account page is missing the logout form")
+	if !strings.Contains(body, `id="session-logout-form" data-logout-form`) {
+		t.Errorf("account page is missing the Session logout form")
 	}
 	// No tokens are rendered.
 	for _, forbidden := range []string{"http-test-refresh-token", "http-test-access-token"} {
@@ -317,6 +348,7 @@ func TestWebAccountPageProfileDetailsAndPreferences(t *testing.T) {
 	rig := newTestRig(t)
 	loginRec := performGoogleLogin(t, rig, "/")
 	cookies := sessionCookies(t, loginRec)
+	userID := onlyUserID(t, rig)
 
 	req := httptest.NewRequest(http.MethodGet, "/account", nil)
 	for _, cookie := range cookies {
@@ -329,11 +361,11 @@ func TestWebAccountPageProfileDetailsAndPreferences(t *testing.T) {
 	}
 	body := rec.Body.String()
 
-	// Account identifier is rendered read-only with a copy action, and
-	// the role badge reflects the baseline USER role.
+	// Account identifier is the UUIDv4 rendered read-only with a copy
+	// action, and the role badge reflects the baseline USER role.
 	for _, fragment := range []string{
 		`id="account-id"`,
-		`value="1"`,
+		`value="` + userID + `"`,
 		`readonly`,
 		`id="copy-id"`,
 		`>Copy</button>`,
@@ -343,22 +375,25 @@ func TestWebAccountPageProfileDetailsAndPreferences(t *testing.T) {
 			t.Errorf("account page is missing %q", fragment)
 		}
 	}
-	// Theme and language preferences live on the account page as
-	// segmented controls.
+	// Theme and language preferences moved to the standalone
+	// /preferences page and are no longer part of the account page.
 	for _, fragment := range []string{
-		"Preferences",
-		`data-theme-set="light"`,
-		`data-theme-set="dark"`,
-		`data-theme-set="system"`,
-		`data-lang-set="en"`,
-		`data-lang-set="pt"`,
+		`data-theme-set`,
+		`data-lang-set`,
 		`class="segmented"`,
 	} {
-		if !strings.Contains(body, fragment) {
-			t.Errorf("account page is missing preference control %q", fragment)
+		if strings.Contains(body, fragment) {
+			t.Errorf("account page still renders preference control %q", fragment)
 		}
 	}
-	// The shared header no longer carries the preference selectors.
+	// The account page links to the separate preferences page from the
+	// header dropdown.
+	if !strings.Contains(body, `href="/preferences">Preferences</a>`) {
+		t.Errorf("account page header is missing the Preferences menu item")
+	}
+
+	// The shared header no longer carries preference selectors and uses
+	// the avatar + display name trigger.
 	req = httptest.NewRequest(http.MethodGet, "/", nil)
 	for _, cookie := range cookies {
 		req.AddCookie(cookie)
@@ -369,14 +404,125 @@ func TestWebAccountPageProfileDetailsAndPreferences(t *testing.T) {
 	if strings.Contains(homeBody, `data-theme-set`) || strings.Contains(homeBody, `data-lang-set`) {
 		t.Errorf("home page header still renders theme/language selectors")
 	}
-	if !strings.Contains(homeBody, `class="account-pill"`) || !strings.Contains(homeBody, `class="header-avatar"`) {
-		t.Errorf("home page header is missing the avatar + account pill")
+	for _, fragment := range []string{
+		`class="account-trigger"`,
+		`class="header-avatar"`,
+		`class="account-name">Ada Lovelace</span>`,
+	} {
+		if !strings.Contains(homeBody, fragment) {
+			t.Errorf("home page header is missing %q", fragment)
+		}
 	}
-	// The signed-out header offers the sign-in pill.
+	// The signed-out header offers the user-circle menu instead of a
+	// plain sign-in pill.
 	anonRec := httptest.NewRecorder()
 	rig.handler.ServeHTTP(anonRec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if !strings.Contains(anonRec.Body.String(), `class="pill-button"`) {
-		t.Errorf("anonymous header is missing the sign-in pill")
+	anonBody := anonRec.Body.String()
+	if strings.Contains(anonBody, `class="pill-button"`) || strings.Contains(anonBody, `class="account-pill"`) {
+		t.Errorf("anonymous header still renders the old pill markup")
+	}
+	for _, fragment := range []string{
+		`class="icon-button account-trigger"`,
+		`class="user-circle-icon"`,
+		`href="/preferences">Preferences</a>`,
+		`href="/login">Sign in</a>`,
+	} {
+		if !strings.Contains(anonBody, fragment) {
+			t.Errorf("anonymous header is missing %q", fragment)
+		}
+	}
+}
+
+func TestWebPreferencesPageAnonymous(t *testing.T) {
+	rig := newTestRig(t)
+
+	req := httptest.NewRequest(http.MethodGet, "/preferences", nil)
+	req.AddCookie(&http.Cookie{Name: "metaserver_theme", Value: "dark"})
+	req.AddCookie(&http.Cookie{Name: "metaserver_lang", Value: "pt"})
+	rec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `<html lang="pt" data-theme="dark"`) {
+		t.Errorf("preferences page did not apply SSR cookies: %.200s", body)
+	}
+	for _, fragment := range []string{
+		"Preferências",
+		`data-theme-set="light"`,
+		`data-theme-set="dark"`,
+		`data-theme-set="system"`,
+		`data-lang-set="en"`,
+		`data-lang-set="pt"`,
+		`class="segmented"`,
+		`class="icon-button account-trigger"`,
+		`href="/login"`,
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("anonymous preferences page is missing %q", fragment)
+		}
+	}
+	if strings.Contains(body, `id="logout-form"`) {
+		t.Errorf("anonymous preferences page renders the logout form")
+	}
+	// Anonymous pages keep the localStorage FOUC guard.
+	if !strings.Contains(body, "localStorage.getItem('metaserver_theme')") {
+		t.Errorf("anonymous preferences page is missing the FOUC theme guard")
+	}
+
+	// ?lang= persists the preference cookie for future SSR.
+	rec = httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/preferences?lang=pt", nil))
+	if !strings.Contains(rec.Body.String(), `<html lang="pt"`) {
+		t.Errorf("preferences ?lang=pt did not localize")
+	}
+	found := false
+	for _, cookie := range rec.Result().Cookies() {
+		if cookie.Name == "metaserver_lang" && cookie.Value == "pt" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("preferences ?lang=pt did not persist the language cookie")
+	}
+}
+
+func TestWebPreferencesPageAuthenticated(t *testing.T) {
+	rig := newTestRig(t)
+	cookies, csrf := loggedIn(t, rig)
+	userID := onlyUserID(t, rig)
+	doJSON(t, rig, http.MethodPatch, "/api/v1/account", cookies, csrf,
+		map[string]any{"theme_preference": "dark", "preferred_language": "pt"}, nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/preferences", nil)
+	req.AddCookie(&http.Cookie{Name: "metaserver_theme", Value: "light"})
+	for _, cookie := range cookies {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `<html lang="pt" data-theme="dark"`) {
+		t.Errorf("authenticated preferences page did not use database preferences: %.200s", body)
+	}
+	for _, fragment := range []string{
+		"Preferências",
+		`id="account-dropdown"`,
+		`class="header-avatar" src="/api/v1/avatars/` + userID + `"`,
+		`href="/account">Configurações da conta</a>`,
+		`href="/preferences">Preferências</a>`,
+		`id="logout-form"`,
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("authenticated preferences page is missing %q", fragment)
+		}
+	}
+	if strings.Contains(body, "localStorage.getItem('metaserver_theme')") {
+		t.Errorf("authenticated preferences page renders the anonymous theme override")
 	}
 }
 
@@ -606,9 +752,23 @@ func TestWebStaticAssets(t *testing.T) {
 		}
 	}
 
+	// The admin script hides the edit action for the immutable ADMIN
+	// role and renders the dedicated immutable badge.
+	rec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/static/admin.js", nil))
+	adminJS := rec.Body.String()
+	for _, fragment := range []string{
+		"role.code !== 'ADMIN'",
+		"i18n.immutable",
+	} {
+		if !strings.Contains(adminJS, fragment) {
+			t.Errorf("admin.js is missing %q", fragment)
+		}
+	}
+
 	// The stylesheet carries the exact breakpoint specification and the
 	// theme token structure.
-	rec := httptest.NewRecorder()
+	rec = httptest.NewRecorder()
 	rig.handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/static/style.css", nil))
 	css := rec.Body.String()
 	for _, fragment := range []string{
@@ -707,6 +867,9 @@ func TestWebAdminPageForAdmins(t *testing.T) {
 	}
 	if !strings.Contains(body, `"ADMIN"`) || !strings.Contains(body, "ROLE_VIEW") {
 		t.Errorf("admin page payload is missing the seeded roles/permissions")
+	}
+	if !strings.Contains(body, `"immutable":"System · Immutable"`) || !strings.Contains(body, `"system":"System"`) {
+		t.Errorf("admin page payload is missing the immutable role labels")
 	}
 	if !strings.Contains(body, `id="roles-list"`) || !strings.Contains(body, `id="user-search-input"`) {
 		t.Errorf("admin page is missing the roles/user sections")

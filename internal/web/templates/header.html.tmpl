@@ -1,20 +1,54 @@
+{{define "head_theme"}}{{if not .Authed}}<script>
+	// Apply the stored anonymous theme before first paint (no FOUC).
+	// Authenticated pages render the database preference instead.
+	(function () {
+		try {
+			var stored = localStorage.getItem('metaserver_theme');
+			if (stored === 'light' || stored === 'dark' || stored === 'system') {
+				document.documentElement.setAttribute('data-theme', stored);
+			}
+		} catch (err) { /* storage unavailable: keep the server theme */ }
+	})();
+</script>{{end}}{{end}}
+
 {{define "header"}}
 <header class="site-header">
 	<div class="header-top">
 		<a class="brand" href="/">{{.Bundle.T "common.app_name"}}</a>
 		<nav class="site-nav" aria-label="{{.Bundle.T "common.main_navigation"}}">
-			{{if .Authed}}
-			{{if .AdminAccess}}
+			<div class="account-menu" data-menu>
+				{{if .Authed}}
+				<button class="account-trigger" type="button" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="account-dropdown">
+					<img class="header-avatar" src="/api/v1/avatars/{{.UserID}}" alt="" width="28" height="28">
+					<span class="account-name">{{.DisplayName}}</span>
+				</button>
+				<div class="menu-dropdown" id="account-dropdown" role="menu" data-menu-panel hidden>
+					<a class="menu-item" role="menuitem" href="/account">{{.Bundle.T "common.account_settings"}}</a>
+					<a class="menu-item" role="menuitem" href="/preferences">{{.Bundle.T "common.preferences"}}</a>
+					<form id="logout-form" class="menu-form" data-logout-form>
+						<button class="menu-item menu-button" type="submit" role="menuitem">{{.Bundle.T "common.sign_out"}}</button>
+					</form>
+				</div>
+				{{else}}
+				<button class="icon-button account-trigger" type="button" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="account-dropdown" aria-label="{{.Bundle.T "common.account_menu"}}">
+					<svg class="user-circle-icon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+						<circle cx="12" cy="12" r="9.25"></circle>
+						<circle cx="12" cy="9.5" r="3"></circle>
+						<path d="M6.2 18.4c1.4-2.2 3.4-3.4 5.8-3.4s4.4 1.2 5.8 3.4"></path>
+					</svg>
+				</button>
+				<div class="menu-dropdown menu-dropdown-end" id="account-dropdown" role="menu" data-menu-panel hidden>
+					<a class="menu-item" role="menuitem" href="/preferences">{{.Bundle.T "common.preferences"}}</a>
+					<a class="menu-item" role="menuitem" href="/login">{{.Bundle.T "common.sign_in"}}</a>
+				</div>
+				{{end}}
+			</div>
+		</nav>
+		<div class="header-actions">
+			{{if and .Authed .AdminAccess}}
 			<a class="nav-link" href="/admin/rbac">{{.Bundle.T "admin.nav"}}</a>
 			{{end}}
-			<a class="account-pill" href="/account">
-				<img class="header-avatar" src="/api/v1/avatars/{{.UserID}}" alt="" width="28" height="28">
-				<span>{{.Bundle.T "account.heading"}}</span>
-			</a>
-			{{else}}
-			<a class="pill-button" href="/login">{{.Bundle.T "common.sign_in"}}</a>
-			{{end}}
-		</nav>
+		</div>
 	</div>
 </header>
 {{end}}

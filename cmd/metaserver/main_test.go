@@ -23,7 +23,7 @@ func openAdminTestDB(t *testing.T) (*storage.DB, *storage.AccountRepository, *st
 	return db, storage.NewAccountRepository(db), storage.NewRBACRepository(db)
 }
 
-func createCLITestUser(t *testing.T, accounts *storage.AccountRepository, subject string) int64 {
+func createCLITestUser(t *testing.T, accounts *storage.AccountRepository, subject string) string {
 	t.Helper()
 	cfg, err := avatar.MarshalJSONString(avatar.Default())
 	if err != nil {
@@ -36,7 +36,7 @@ func createCLITestUser(t *testing.T, accounts *storage.AccountRepository, subjec
 	return user.ID
 }
 
-func roleCodes(t *testing.T, rbac *storage.RBACRepository, userID int64) map[string]bool {
+func roleCodes(t *testing.T, rbac *storage.RBACRepository, userID string) map[string]bool {
 	t.Helper()
 	assignments, err := rbac.ListUserRoles(context.Background(), userID)
 	if err != nil {
@@ -49,6 +49,11 @@ func roleCodes(t *testing.T, rbac *storage.RBACRepository, userID int64) map[str
 	return codes
 }
 
+const (
+	testUUID1 = "11111111-1111-4111-8111-111111111111"
+	testUUID2 = "22222222-2222-4222-8222-222222222222"
+)
+
 func TestParseAdminArgs(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -56,15 +61,17 @@ func TestParseAdminArgs(t *testing.T) {
 		want    adminCommandOptions
 		wantErr string
 	}{
-		{name: "promote numeric", args: []string{"42"}, want: adminCommandOptions{userID: 42}},
-		{name: "revoke before id", args: []string{"--revoke", "7"}, want: adminCommandOptions{userID: 7, revoke: true}},
-		{name: "revoke after id", args: []string{"7", "--revoke"}, want: adminCommandOptions{userID: 7, revoke: true}},
+		{name: "promote uuid", args: []string{testUUID1}, want: adminCommandOptions{userID: testUUID1}},
+		{name: "revoke before id", args: []string{"--revoke", testUUID1}, want: adminCommandOptions{userID: testUUID1, revoke: true}},
+		{name: "revoke after id", args: []string{testUUID1, "--revoke"}, want: adminCommandOptions{userID: testUUID1, revoke: true}},
 		{name: "missing id", args: nil, wantErr: "usage:"},
 		{name: "negative id", args: []string{"-1"}, wantErr: "unknown flag"},
-		{name: "zero id", args: []string{"0"}, wantErr: "positive integer"},
-		{name: "non numeric", args: []string{"ada"}, wantErr: "positive integer"},
-		{name: "extra id", args: []string{"1", "2"}, wantErr: "exactly one"},
-		{name: "unknown flag", args: []string{"--force", "1"}, wantErr: "unknown flag"},
+		{name: "numeric id", args: []string{"42"}, wantErr: "UUIDv4"},
+		{name: "nil uuid", args: []string{"00000000-0000-0000-0000-000000000000"}, wantErr: "UUIDv4"},
+		{name: "uppercase uuid", args: []string{"11111111-1111-4111-8111-11111111111A"}, wantErr: "UUIDv4"},
+		{name: "non uuid", args: []string{"ada"}, wantErr: "UUIDv4"},
+		{name: "extra id", args: []string{testUUID1, testUUID2}, wantErr: "exactly one"},
+		{name: "unknown flag", args: []string{"--force", testUUID1}, wantErr: "unknown flag"},
 		{name: "help", args: []string{"--help"}, wantErr: "usage:"},
 	}
 	for _, tt := range tests {
@@ -144,7 +151,7 @@ func TestApplyAdminRolePromotesAndRevokes(t *testing.T) {
 func TestApplyAdminRoleRejectsUnknownAccount(t *testing.T) {
 	db, _, _ := openAdminTestDB(t)
 	var out bytes.Buffer
-	err := applyAdminRole(context.Background(), db, adminCommandOptions{userID: 9999}, &out)
+	err := applyAdminRole(context.Background(), db, adminCommandOptions{userID: testUUID2}, &out)
 	if err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("applyAdminRole(unknown) error = %v, want account not found", err)
 	}
@@ -177,13 +184,13 @@ func TestRunAdminCLIUsesConfiguredDatabase(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := runAdminCLI([]string{strings.TrimSpace("1")}, &out); err != nil {
+	if err := runAdminCLI([]string{strings.TrimSpace(user.ID)}, &out); err != nil {
 		t.Fatalf("runAdminCLI(promote) returned error: %v", err)
 	}
-	if user.ID != 1 {
-		t.Fatalf("test user ID = %d, want 1", user.ID)
+	if !domain.IsValidUserID(user.ID) {
+		t.Fatalf("test user ID = %q, want UUIDv4", user.ID)
 	}
-	if !strings.Contains(out.String(), "Account 1 promoted to ADMIN.") {
+	if !strings.Contains(out.String(), "Account "+user.ID+" promoted to ADMIN.") {
 		t.Errorf("promote stdout = %q", out.String())
 	}
 
@@ -199,7 +206,7 @@ func TestRunAdminCLIUsesConfiguredDatabase(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := runAdminCLI([]string{"--revoke", "1"}, &out); err != nil {
+	if err := runAdminCLI([]string{"--revoke", user.ID}, &out); err != nil {
 		t.Fatalf("runAdminCLI(revoke) returned error: %v", err)
 	}
 	if !strings.Contains(out.String(), "reverted to USER") {

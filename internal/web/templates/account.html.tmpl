@@ -6,17 +6,7 @@
 	<meta name="csrf-token" content="{{.CSRFToken}}">
 	<title>{{.Bundle.T "account.title"}}</title>
 	<link rel="stylesheet" href="/static/style.css">
-	{{if not .Authed}}<script>
-		// Apply the stored anonymous theme before first paint (no FOUC).
-		(function () {
-			try {
-				var stored = localStorage.getItem('metaserver_theme');
-				if (stored === 'light' || stored === 'dark' || stored === 'system') {
-					document.documentElement.setAttribute('data-theme', stored);
-				}
-			} catch (err) { /* storage unavailable: keep the server theme */ }
-		})();
-	</script>{{end}}
+	{{template "head_theme" .}}
 </head>
 <body>
 	{{template "header" .}}
@@ -44,27 +34,6 @@
 					<p class="muted" id="copy-status" role="status"></p>
 					<p class="muted" id="name-status" role="status"></p>
 				</form>
-			</div>
-		</section>
-
-		<section class="card">
-			<h2>{{.Bundle.T "account.preferences"}}</h2>
-			<p class="muted">{{.Bundle.T "account.preferences_hint"}}</p>
-			<div class="pref-row">
-				<span class="pref-row-label" id="theme-label">{{.Bundle.T "common.theme"}}</span>
-				<div class="segmented" role="group" aria-labelledby="theme-label">
-					<button type="button" class="segment" data-theme-set="light">{{.Bundle.T "common.theme_light"}}</button>
-					<button type="button" class="segment" data-theme-set="dark">{{.Bundle.T "common.theme_dark"}}</button>
-					<button type="button" class="segment" data-theme-set="system">{{.Bundle.T "common.theme_system"}}</button>
-				</div>
-			</div>
-			<div class="pref-row">
-				<span class="pref-row-label" id="language-label">{{.Bundle.T "common.language"}}</span>
-				<div class="segmented" role="group" aria-labelledby="language-label">
-					{{range .Languages}}
-					<button type="button" class="segment" data-lang-set="{{.Code}}">{{.Label}}</button>
-					{{end}}
-				</div>
 			</div>
 		</section>
 
@@ -118,8 +87,8 @@
 
 		<section class="card">
 			<h2>{{.Bundle.T "account.session"}}</h2>
-			<form id="logout-form">
-				<button class="button secondary" type="submit">{{.Bundle.T "common.log_out"}}</button>
+			<form id="session-logout-form" data-logout-form>
+				<button class="button secondary" type="submit">{{.Bundle.T "common.sign_out"}}</button>
 			</form>
 		</section>
 

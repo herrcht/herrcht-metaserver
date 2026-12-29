@@ -78,6 +78,10 @@
 	box-sizing: border-box;
 }
 
+[hidden] {
+	display: none !important;
+}
+
 html {
 	-webkit-text-size-adjust: 100%;
 }
@@ -139,11 +143,26 @@ label {
 }
 
 .header-top {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+	align-items: center;
+	gap: 16px;
+}
+
+.brand {
+	justify-self: start;
+}
+
+.site-nav {
+	justify-self: center;
+}
+
+.header-actions {
+	justify-self: end;
 	display: flex;
 	align-items: center;
-	justify-content: space-between;
-	gap: 16px;
-	flex-wrap: wrap;
+	gap: 8px;
+	min-height: 36px;
 }
 
 .brand {
@@ -214,6 +233,114 @@ label {
 	border-color: var(--text);
 }
 
+.account-menu {
+	position: relative;
+}
+
+.account-trigger {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 36px;
+	padding: 4px 12px 4px 4px;
+	border: 1px solid var(--border-strong);
+	border-radius: 999px;
+	background: var(--surface);
+	color: var(--text);
+	font: inherit;
+	font-weight: 600;
+	font-size: 0.9rem;
+	line-height: 1;
+	cursor: pointer;
+}
+
+.account-trigger:hover {
+	border-color: var(--text);
+}
+
+.account-name {
+	max-width: 14rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.icon-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 36px;
+	height: 36px;
+	min-height: 36px;
+	padding: 0;
+	border: 1px solid var(--border-strong);
+	border-radius: 50%;
+	background: var(--surface);
+	color: var(--text);
+	cursor: pointer;
+}
+
+.icon-button:hover {
+	border-color: var(--text);
+	background: color-mix(in srgb, var(--text) 5%, var(--surface));
+}
+
+.icon-button.account-trigger {
+	padding: 0;
+}
+
+.user-circle-icon {
+	display: block;
+}
+
+.menu-dropdown {
+	position: absolute;
+	top: calc(100% + 4px);
+	left: 0;
+	z-index: 20;
+	min-width: 12rem;
+	padding: 6px;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--surface);
+	box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
+}
+
+.menu-dropdown-end {
+	left: auto;
+	right: 0;
+}
+
+.menu-form {
+	margin: 0;
+}
+
+.menu-item {
+	display: flex;
+	align-items: center;
+	width: 100%;
+	min-height: 36px;
+	padding: 8px 10px;
+	border: 0;
+	border-radius: 8px;
+	background: transparent;
+	color: var(--text);
+	font: inherit;
+	font-size: 0.9rem;
+	text-align: left;
+	text-decoration: none;
+	cursor: pointer;
+}
+
+.menu-item:hover,
+.menu-item:focus-visible {
+	background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+.menu-button {
+	justify-content: flex-start;
+}
+
 .header-avatar {
 	width: 28px;
 	height: 28px;
@@ -239,8 +366,9 @@ label {
 	align-items: center;
 	justify-content: center;
 	gap: 8px;
+	min-height: 36px;
 	padding: 8px 16px;
-	border-radius: 8px;
+	border-radius: 9px;
 	border: 1px solid var(--border-strong);
 	background: transparent;
 	color: var(--text);
@@ -329,8 +457,9 @@ button:focus-visible {
 
 input[type="text"],
 input[type="number"] {
+	min-height: 36px;
 	padding: 8px 12px;
-	border-radius: 8px;
+	border-radius: 9px;
 	border: 1px solid var(--border-strong);
 	background: var(--surface);
 	color: inherit;
@@ -460,7 +589,7 @@ input[readonly] {
 
 .segment {
 	padding: 4px 12px;
-	min-height: 32px;
+	min-height: 36px;
 	border: 0;
 	border-radius: 8px;
 	background: transparent;
@@ -512,6 +641,11 @@ input[readonly] {
 	height: 160px;
 }
 
+.avatar-home {
+	width: 48px;
+	height: 48px;
+}
+
 .avatar-actions {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr);
@@ -547,8 +681,9 @@ input[readonly] {
 }
 
 .part {
+	min-height: 36px;
 	padding: 8px 12px;
-	border-radius: 8px;
+	border-radius: 9px;
 	border: 1px solid var(--border);
 	background: var(--surface);
 	color: var(--text);
@@ -573,9 +708,10 @@ input[readonly] {
    instead of text buttons. The fixed palette color is set inline from
    the server-rendered catalog, never user input. */
 .part-swatch {
-	width: 32px;
-	height: 32px;
-	min-width: 32px;
+	width: 36px;
+	height: 36px;
+	min-width: 36px;
+	min-height: 36px;
 	padding: 0;
 	border-radius: 50%;
 	border: 1px solid var(--border-strong);
@@ -696,8 +832,30 @@ input[readonly] {
 	}
 
 	.header-top {
+		grid-template-columns: minmax(0, 1fr) auto;
 		align-items: center;
 		gap: 8px;
+	}
+
+	.brand {
+		grid-column: 1;
+		grid-row: 1;
+	}
+
+	.site-nav {
+		grid-column: 2;
+		grid-row: 1;
+		justify-self: end;
+	}
+
+	.header-actions {
+		grid-column: 1 / -1;
+		grid-row: 2;
+		justify-self: start;
+	}
+
+	.account-name {
+		max-width: 9rem;
 	}
 
 	.profile {

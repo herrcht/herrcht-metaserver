@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -55,7 +54,7 @@ func main() {
 
 // adminCommandOptions is the parsed shape of `metaserver admin`.
 type adminCommandOptions struct {
-	userID int64
+	userID string
 	revoke bool
 }
 
@@ -79,8 +78,8 @@ func runAdminCLI(args []string, stdout io.Writer) error {
 	return applyAdminRole(ctx, db, opts, stdout)
 }
 
-// parseAdminArgs parses `metaserver admin [--revoke] <account-id>` in any
-// flag/identifier order, validating the numeric account identifier.
+// parseAdminArgs parses `metaserver admin [--revoke] <account-uuid>` in
+// any flag/identifier order, validating the UUIDv4 account identifier.
 func parseAdminArgs(args []string) (adminCommandOptions, error) {
 	var opts adminCommandOptions
 	var rawID string
@@ -89,7 +88,7 @@ func parseAdminArgs(args []string) (adminCommandOptions, error) {
 		case "--revoke", "-revoke":
 			opts.revoke = true
 		case "--help", "-h":
-			return adminCommandOptions{}, errors.New("usage: metaserver admin [--revoke] <account-id>")
+			return adminCommandOptions{}, errors.New("usage: metaserver admin [--revoke] <account-uuid>")
 		default:
 			if strings.HasPrefix(arg, "-") {
 				return adminCommandOptions{}, fmt.Errorf("unknown flag %q", arg)
@@ -101,11 +100,11 @@ func parseAdminArgs(args []string) (adminCommandOptions, error) {
 		}
 	}
 	if rawID == "" {
-		return adminCommandOptions{}, errors.New("usage: metaserver admin [--revoke] <account-id>")
+		return adminCommandOptions{}, errors.New("usage: metaserver admin [--revoke] <account-uuid>")
 	}
-	id, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
-	if err != nil || id <= 0 {
-		return adminCommandOptions{}, errors.New("invalid account identifier: must be a positive integer")
+	id := strings.TrimSpace(rawID)
+	if !domain.IsValidUserID(id) {
+		return adminCommandOptions{}, errors.New("invalid account identifier: must be a UUIDv4")
 	}
 	opts.userID = id
 	return opts, nil
@@ -117,7 +116,7 @@ func applyAdminRole(ctx context.Context, db *storage.DB, opts adminCommandOption
 	accounts := storage.NewAccountRepository(db)
 	if _, err := accounts.GetUserByID(ctx, opts.userID); err != nil {
 		if errors.Is(err, domain.ErrUserNotFound) {
-			return fmt.Errorf("account %d not found", opts.userID)
+			return fmt.Errorf("account %s not found", opts.userID)
 		}
 		return fmt.Errorf("load account: %w", err)
 	}
@@ -127,24 +126,24 @@ func applyAdminRole(ctx context.Context, db *storage.DB, opts adminCommandOption
 		if err != nil {
 			return fmt.Errorf("revoke ADMIN role: %w", err)
 		}
-		if _, err := rbac.EnsureUserRoleByCode(ctx, opts.userID, roleUserCode, 0); err != nil {
+		if _, err := rbac.EnsureUserRoleByCode(ctx, opts.userID, roleUserCode, ""); err != nil {
 			return fmt.Errorf("assign USER role: %w", err)
 		}
 		if removed {
-			fmt.Fprintf(stdout, "Account %d reverted to USER (ADMIN role revoked).\n", opts.userID)
+			fmt.Fprintf(stdout, "Account %s reverted to USER (ADMIN role revoked).\n", opts.userID)
 		} else {
-			fmt.Fprintf(stdout, "Account %d did not have the ADMIN role; USER role ensured.\n", opts.userID)
+			fmt.Fprintf(stdout, "Account %s did not have the ADMIN role; USER role ensured.\n", opts.userID)
 		}
 		return nil
 	}
-	changed, err := rbac.EnsureUserRoleByCode(ctx, opts.userID, auth.RoleAdminCode, 0)
+	changed, err := rbac.EnsureUserRoleByCode(ctx, opts.userID, auth.RoleAdminCode, "")
 	if err != nil {
 		return fmt.Errorf("grant ADMIN role: %w", err)
 	}
 	if changed {
-		fmt.Fprintf(stdout, "Account %d promoted to ADMIN.\n", opts.userID)
+		fmt.Fprintf(stdout, "Account %s promoted to ADMIN.\n", opts.userID)
 	} else {
-		fmt.Fprintf(stdout, "Account %d already has the ADMIN role.\n", opts.userID)
+		fmt.Fprintf(stdout, "Account %s already has the ADMIN role.\n", opts.userID)
 	}
 	return nil
 }

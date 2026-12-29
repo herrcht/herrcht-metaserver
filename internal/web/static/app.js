@@ -86,9 +86,56 @@
 	}
 	markActiveButtons();
 
-	// Logout (rendered on the home and account pages).
-	var logoutForm = document.getElementById('logout-form');
-	if (logoutForm) {
+	// Header account menu (hover on pointer devices, click/tap everywhere,
+	// Escape and outside clicks close it).
+	function initMenus() {
+		var hoverCapable = window.matchMedia && window.matchMedia('(hover: hover)').matches;
+		document.querySelectorAll('[data-menu]').forEach(function (menu) {
+			var trigger = menu.querySelector('[data-menu-trigger]');
+			var panel = menu.querySelector('[data-menu-panel]');
+			if (!trigger || !panel) {
+				return;
+			}
+			function open() {
+				panel.hidden = false;
+				trigger.setAttribute('aria-expanded', 'true');
+			}
+			function close() {
+				panel.hidden = true;
+				trigger.setAttribute('aria-expanded', 'false');
+			}
+			trigger.addEventListener('click', function (event) {
+				event.stopPropagation();
+				if (panel.hidden) {
+					open();
+				} else {
+					close();
+				}
+			});
+			if (hoverCapable) {
+				menu.addEventListener('mouseenter', open);
+				menu.addEventListener('mouseleave', close);
+			}
+			document.addEventListener('click', function (event) {
+				if (!menu.contains(event.target)) {
+					close();
+				}
+			});
+			document.addEventListener('keydown', function (event) {
+				if (event.key === 'Escape') {
+					var wasOpen = !panel.hidden;
+					close();
+					if (wasOpen) {
+						trigger.focus();
+					}
+				}
+			});
+		});
+	}
+	initMenus();
+
+	// Logout (header dropdown and the account page Session card).
+	document.querySelectorAll('#logout-form, [data-logout-form]').forEach(function (logoutForm) {
 		logoutForm.addEventListener('submit', async function (event) {
 			event.preventDefault();
 			try {
@@ -100,7 +147,7 @@
 			} catch (err) { /* best effort: the server clears the cookies anyway */ }
 			window.location.href = '/';
 		});
-	}
+	});
 
 	initCopyIdentifier();
 
@@ -191,12 +238,13 @@
 				label.className = 'selector-label';
 				label.textContent = category.label;
 				row.appendChild(label);
+				var segmented = category.key === 'head';
 				var parts = document.createElement('div');
-				parts.className = 'parts';
+				parts.className = segmented ? 'parts segmented' : 'parts';
 				category.parts.forEach(function (part) {
 					var button = document.createElement('button');
 					button.type = 'button';
-					button.className = 'part';
+					button.className = segmented ? 'part segment' : 'part';
 					button.setAttribute('data-category', category.key);
 					button.setAttribute('data-part', part.id);
 					button.setAttribute('aria-pressed', String(avatarState[category.key] === part.id));
