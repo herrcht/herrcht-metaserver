@@ -80,18 +80,23 @@
 			var actions = document.createElement('span');
 			actions.className = 'admin-row-actions';
 
-			// The built-in ADMIN role is immutable: no edit action is
-			// offered, and the API rejects mutations as well.
-			if (role.code !== 'ADMIN') {
-				var editButton = document.createElement('button');
-				editButton.type = 'button';
-				editButton.className = 'button';
-				editButton.textContent = i18n.edit || 'Edit';
+			// The built-in ADMIN role is immutable: its Edit action is
+			// rendered disabled with an explanatory tooltip, and the API
+			// rejects mutations as well.
+			var editButton = document.createElement('button');
+			editButton.type = 'button';
+			editButton.className = 'button secondary compact';
+			editButton.textContent = i18n.edit || 'Edit';
+			if (role.code === 'ADMIN') {
+				editButton.disabled = true;
+				editButton.setAttribute('aria-disabled', 'true');
+				editButton.title = i18n.cannot_edit_admin || 'The ADMIN role cannot be edited.';
+			} else {
 				editButton.addEventListener('click', function () {
 					openRoleForm(role);
 				});
-				actions.appendChild(editButton);
 			}
+			actions.appendChild(editButton);
 
 			if (!role.is_system) {
 				var deleteButton = document.createElement('button');
@@ -129,6 +134,11 @@
 	}
 
 	function openRoleForm(role) {
+		if (role && role.code === 'ADMIN') {
+			// Defensive: the built-in ADMIN role is immutable and its
+			// Edit action is disabled, so this is never reachable.
+			return;
+		}
 		editingRoleID = role ? role.id : null;
 		document.getElementById('role-form-title').textContent =
 			role ? (i18n.edit || 'Edit') + ' — ' + role.code : (i18n.new_role || 'New role');

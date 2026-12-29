@@ -143,26 +143,11 @@ label {
 }
 
 .header-top {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-	align-items: center;
-	gap: 16px;
-}
-
-.brand {
-	justify-self: start;
-}
-
-.site-nav {
-	justify-self: center;
-}
-
-.header-actions {
-	justify-self: end;
 	display: flex;
+	justify-content: space-between;
 	align-items: center;
-	gap: 8px;
-	min-height: 36px;
+	flex-wrap: nowrap;
+	gap: 16px;
 }
 
 .brand {
@@ -178,66 +163,27 @@ label {
 }
 
 .site-nav {
+	margin-left: auto;
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	flex-wrap: wrap;
 }
 
 .site-nav a {
 	text-decoration: none;
 }
 
-.nav-link {
-	font-weight: 500;
-	padding: 8px;
-	border-radius: 8px;
-}
+/* --- User menu (top-right) ------------------------------------------------
+   app.js toggles the dropdown on click/tap (is-open + aria-expanded +
+   hidden) and closes it on outside click or Escape; the stylesheet adds
+   hover-open on precise pointer devices (media query at the end of this
+   section). */
 
-.nav-link:hover {
-	background: color-mix(in srgb, var(--text) 6%, transparent);
-}
-
-.pill-button,
-.account-pill {
-	display: inline-flex;
-	align-items: center;
-	gap: 8px;
-	padding: 4px 12px 4px 12px;
-	min-height: 36px;
-	border-radius: 999px;
-	font-weight: 600;
-	font-size: 0.9rem;
-	line-height: 1;
-	cursor: pointer;
-}
-
-.pill-button {
-	border: 1px solid transparent;
-	background: var(--primary);
-	color: var(--surface);
-}
-
-.pill-button:hover {
-	filter: brightness(0.95);
-}
-
-.account-pill {
-	border: 1px solid var(--border-strong);
-	background: var(--surface);
-	color: var(--text);
-	padding-left: 4px;
-}
-
-.account-pill:hover {
-	border-color: var(--text);
-}
-
-.account-menu {
+.user-menu {
 	position: relative;
 }
 
-.account-trigger {
+.user-menu-trigger {
 	display: inline-flex;
 	align-items: center;
 	gap: 8px;
@@ -254,49 +200,40 @@ label {
 	cursor: pointer;
 }
 
-.account-trigger:hover {
+.user-menu-trigger:hover,
+.user-menu.is-open .user-menu-trigger {
 	border-color: var(--text);
 }
 
-.account-name {
+/* Compact circular icon trigger for anonymous visitors. */
+.user-menu-trigger-guest {
+	justify-content: center;
+	width: 36px;
+	padding: 0;
+	border-radius: 50%;
+}
+
+.user-menu-name {
 	max-width: 14rem;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
-.icon-button {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	width: 36px;
-	height: 36px;
-	min-height: 36px;
-	padding: 0;
-	border: 1px solid var(--border-strong);
-	border-radius: 50%;
-	background: var(--surface);
-	color: var(--text);
-	cursor: pointer;
-}
-
-.icon-button:hover {
-	border-color: var(--text);
-	background: color-mix(in srgb, var(--text) 5%, var(--surface));
-}
-
-.icon-button.account-trigger {
-	padding: 0;
+.user-menu-chevron {
+	display: block;
+	flex-shrink: 0;
+	opacity: 0.65;
 }
 
 .user-circle-icon {
 	display: block;
 }
 
-.menu-dropdown {
+.user-dropdown {
 	position: absolute;
-	top: calc(100% + 4px);
-	left: 0;
+	top: calc(100% + 8px);
+	right: 0;
 	z-index: 20;
 	min-width: 12rem;
 	padding: 6px;
@@ -304,11 +241,6 @@ label {
 	border-radius: 10px;
 	background: var(--surface);
 	box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
-}
-
-.menu-dropdown-end {
-	left: auto;
-	right: 0;
 }
 
 .menu-form {
@@ -341,6 +273,12 @@ label {
 	justify-content: flex-start;
 }
 
+.menu-separator {
+	height: 1px;
+	margin: 6px 4px;
+	background: var(--border);
+}
+
 .header-avatar {
 	width: 28px;
 	height: 28px;
@@ -348,6 +286,22 @@ label {
 	border: 1px solid var(--border);
 	background: var(--surface);
 	flex-shrink: 0;
+}
+
+/* Hover-open only where a real pointer hovers; touch devices rely on the
+   click/tap toggle. The dropdown carries the hidden attribute while
+   closed, so the hover reveal must win over the global [hidden] rule.
+   app.js adds is-hover-muted when it closes the menu while the pointer
+   is still over it, keeping the explicit close effective until the
+   pointer leaves (mouseleave clears the class). */
+@media (hover: hover) and (pointer: fine) {
+	.user-menu:hover .user-dropdown[hidden] {
+		display: block !important;
+	}
+
+	.user-menu.is-hover-muted:hover .user-dropdown[hidden] {
+		display: none !important;
+	}
 }
 
 /* --- Cards & controls ----------------------------------------------------- */
@@ -361,6 +315,11 @@ label {
 	margin-bottom: 16px;
 }
 
+/* Unified button system: a single .button base carries the shared
+   metrics (36px minimum height, 8/16px padding, 8px radius, consistent
+   typography and transitions); the variants below override only what
+   differs. */
+
 .button {
 	display: inline-flex;
 	align-items: center;
@@ -368,7 +327,7 @@ label {
 	gap: 8px;
 	min-height: 36px;
 	padding: 8px 16px;
-	border-radius: 9px;
+	border-radius: 8px;
 	border: 1px solid var(--border-strong);
 	background: transparent;
 	color: var(--text);
@@ -378,6 +337,11 @@ label {
 	font-weight: 600;
 	font-size: 0.9rem;
 	line-height: 1.25;
+	transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, filter 0.15s ease;
+}
+
+.button svg {
+	flex-shrink: 0;
 }
 
 .button:hover {
@@ -405,6 +369,28 @@ label {
 	background: color-mix(in srgb, var(--text) 4%, transparent);
 }
 
+.button.ghost {
+	border-color: transparent;
+	background: transparent;
+	color: var(--text);
+}
+
+.button.ghost:hover {
+	border-color: transparent;
+	background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.button.danger {
+	border-color: color-mix(in srgb, var(--error) 45%, transparent);
+	color: var(--error);
+	background: transparent;
+}
+
+.button.danger:hover {
+	border-color: var(--error);
+	background: color-mix(in srgb, var(--error) 8%, transparent);
+}
+
 .button.compact {
 	padding: 8px 12px;
 	font-size: 0.85rem;
@@ -419,6 +405,7 @@ label {
 .button:disabled:hover,
 .button[aria-disabled="true"]:hover {
 	border-color: var(--border-strong);
+	background: transparent;
 	filter: none;
 }
 
@@ -432,17 +419,6 @@ label {
 
 .provider-button {
 	width: 100%;
-}
-
-.button.danger {
-	border-color: color-mix(in srgb, var(--error) 45%, transparent);
-	color: var(--error);
-	background: transparent;
-}
-
-.button.danger:hover {
-	border-color: var(--error);
-	background: color-mix(in srgb, var(--error) 8%, transparent);
 }
 
 .button:focus-visible,
@@ -807,12 +783,6 @@ input[readonly] {
 	border-top: 1px dashed var(--border);
 }
 
-.back-link {
-	display: inline-block;
-	padding: 8px 0;
-	font-weight: 500;
-}
-
 /* ==========================================================================
    Range-specific overrides — each block contains ONLY its range.
    ========================================================================== */
@@ -832,29 +802,10 @@ input[readonly] {
 	}
 
 	.header-top {
-		grid-template-columns: minmax(0, 1fr) auto;
-		align-items: center;
 		gap: 8px;
 	}
 
-	.brand {
-		grid-column: 1;
-		grid-row: 1;
-	}
-
-	.site-nav {
-		grid-column: 2;
-		grid-row: 1;
-		justify-self: end;
-	}
-
-	.header-actions {
-		grid-column: 1 / -1;
-		grid-row: 2;
-		justify-self: start;
-	}
-
-	.account-name {
+	.user-menu-name {
 		max-width: 9rem;
 	}
 

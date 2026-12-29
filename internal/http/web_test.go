@@ -28,19 +28,20 @@ func TestWebHomeUnauthenticated(t *testing.T) {
 	if !strings.Contains(body, `href="/login"`) || !strings.Contains(body, "Sign in") {
 		t.Errorf("unauthenticated home page is missing the sign-in link")
 	}
-	if strings.Contains(body, `class="account-name"`) || strings.Contains(body, `id="logout-form"`) {
+	if strings.Contains(body, `class="user-menu-name"`) || strings.Contains(body, `id="logout-form"`) {
 		t.Errorf("unauthenticated home page renders an authenticated header")
 	}
 	if strings.Contains(body, "Ada Lovelace") {
 		t.Errorf("unauthenticated home page renders a profile")
 	}
-	// The signed-out header exposes the user-circle icon menu with
-	// Preferences and Sign in.
+	// The signed-out header exposes the compact user-circle icon menu
+	// with Preferences and Sign in.
 	for _, fragment := range []string{
-		`class="icon-button account-trigger"`,
+		`class="user-menu-trigger user-menu-trigger-guest"`,
 		`class="user-circle-icon"`,
+		`data-user-menu-dropdown`,
 		`href="/preferences"`,
-		`class="menu-dropdown menu-dropdown-end"`,
+		`href="/login"`,
 	} {
 		if !strings.Contains(body, fragment) {
 			t.Errorf("unauthenticated header is missing %q", fragment)
@@ -86,16 +87,22 @@ func TestWebHomeAuthenticated(t *testing.T) {
 	if strings.Contains(body, "example.com/avatar.png") || strings.Contains(body, "cdn.discordapp.com") {
 		t.Errorf("home page renders an external provider avatar")
 	}
-	// The authenticated header trigger carries only the avatar and the
-	// display name (no literal "Account" label), and its dropdown links
-	// to Account settings, Preferences, and Sign out.
+	// The authenticated header trigger carries the avatar, the display
+	// name, and a chevron (no literal "Account" label); its dropdown
+	// links to Account settings, Preferences, and Log out with proper
+	// menu semantics.
 	for _, fragment := range []string{
-		`class="account-trigger"`,
-		`class="account-name">Ada Lovelace</span>`,
+		`class="user-menu-trigger"`,
+		`data-user-menu-trigger aria-haspopup="menu" aria-expanded="false"`,
+		`class="header-avatar"`,
+		`class="user-menu-name">Ada Lovelace</span>`,
+		`class="user-menu-chevron"`,
+		`id="user-menu-dropdown" role="menu" data-user-menu-dropdown hidden`,
 		`href="/account">Account settings</a>`,
 		`href="/preferences">Preferences</a>`,
+		`role="separator"`,
 		`id="logout-form" class="menu-form" data-logout-form`,
-		`>Sign out</button>`,
+		`>Log out</button>`,
 	} {
 		if !strings.Contains(body, fragment) {
 			t.Errorf("authenticated header is missing %q", fragment)
@@ -129,7 +136,7 @@ func TestWebHomeClearsStaleCookie(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
 	}
-	if strings.Contains(rec.Body.String(), `class="account-name"`) || strings.Contains(rec.Body.String(), `id="logout-form"`) {
+	if strings.Contains(rec.Body.String(), `class="user-menu-name"`) || strings.Contains(rec.Body.String(), `id="logout-form"`) {
 		t.Errorf("stale session rendered as authenticated")
 	}
 	found := false
@@ -405,9 +412,9 @@ func TestWebAccountPageProfileDetailsAndPreferences(t *testing.T) {
 		t.Errorf("home page header still renders theme/language selectors")
 	}
 	for _, fragment := range []string{
-		`class="account-trigger"`,
+		`class="user-menu-trigger"`,
 		`class="header-avatar"`,
-		`class="account-name">Ada Lovelace</span>`,
+		`class="user-menu-name">Ada Lovelace</span>`,
 	} {
 		if !strings.Contains(homeBody, fragment) {
 			t.Errorf("home page header is missing %q", fragment)
@@ -422,7 +429,7 @@ func TestWebAccountPageProfileDetailsAndPreferences(t *testing.T) {
 		t.Errorf("anonymous header still renders the old pill markup")
 	}
 	for _, fragment := range []string{
-		`class="icon-button account-trigger"`,
+		`class="user-menu-trigger user-menu-trigger-guest"`,
 		`class="user-circle-icon"`,
 		`href="/preferences">Preferences</a>`,
 		`href="/login">Sign in</a>`,
@@ -456,7 +463,7 @@ func TestWebPreferencesPageAnonymous(t *testing.T) {
 		`data-lang-set="en"`,
 		`data-lang-set="pt"`,
 		`class="segmented"`,
-		`class="icon-button account-trigger"`,
+		`class="user-menu-trigger user-menu-trigger-guest"`,
 		`href="/login"`,
 	} {
 		if !strings.Contains(body, fragment) {
@@ -511,7 +518,7 @@ func TestWebPreferencesPageAuthenticated(t *testing.T) {
 	}
 	for _, fragment := range []string{
 		"Preferências",
-		`id="account-dropdown"`,
+		`id="user-menu-dropdown"`,
 		`class="header-avatar" src="/api/v1/avatars/` + userID + `"`,
 		`href="/account">Configurações da conta</a>`,
 		`href="/preferences">Preferências</a>`,
@@ -752,13 +759,33 @@ func TestWebStaticAssets(t *testing.T) {
 		}
 	}
 
-	// The admin script hides the edit action for the immutable ADMIN
-	// role and renders the dedicated immutable badge.
+	// The shared script wires the top-right user menu: click/tap toggle,
+	// outside-click/Escape close, and hover-muted suppression so an
+	// explicit close is not undone by the CSS hover-open rule.
 	rec := httptest.NewRecorder()
+	rig.handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/static/app.js", nil))
+	appJS := rec.Body.String()
+	for _, fragment := range []string{
+		"initUserMenu()",
+		"[data-user-menu-trigger]",
+		"[data-user-menu-dropdown]",
+		"is-hover-muted",
+	} {
+		if !strings.Contains(appJS, fragment) {
+			t.Errorf("app.js is missing %q", fragment)
+		}
+	}
+
+	// The admin script disables the edit action for the immutable ADMIN
+	// role (with an explanatory tooltip) and renders the dedicated
+	// immutable badge.
+	rec = httptest.NewRecorder()
 	rig.handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/static/admin.js", nil))
 	adminJS := rec.Body.String()
 	for _, fragment := range []string{
-		"role.code !== 'ADMIN'",
+		"role.code === 'ADMIN'",
+		"aria-disabled",
+		"cannot_edit_admin",
 		"i18n.immutable",
 	} {
 		if !strings.Contains(adminJS, fragment) {
@@ -804,6 +831,22 @@ func TestWebStaticAssets(t *testing.T) {
 	} {
 		if !strings.Contains(css, fragment) {
 			t.Errorf("style.css is missing redesign fragment %q", fragment)
+		}
+	}
+	// The unified button system (base + variants + disabled state), the
+	// top-right user menu dropdown, and its pointer-device hover-open
+	// support.
+	for _, fragment := range []string{
+		".button.ghost",
+		".button:disabled",
+		`[aria-disabled="true"]`,
+		".user-dropdown",
+		".user-menu-trigger-guest",
+		"is-hover-muted",
+		"@media (hover: hover) and (pointer: fine)",
+	} {
+		if !strings.Contains(css, fragment) {
+			t.Errorf("style.css is missing button/menu fragment %q", fragment)
 		}
 	}
 }
@@ -877,7 +920,7 @@ func TestWebAdminPageForAdmins(t *testing.T) {
 	if !strings.Contains(body, `/static/admin.js`) {
 		t.Errorf("admin page is missing the admin script")
 	}
-	// The shared header shows the Admin navigation entry.
+	// The shared header user menu contains the Admin entry.
 	if !strings.Contains(body, `href="/admin/rbac"`) {
 		t.Errorf("admin page header is missing the Admin nav link")
 	}

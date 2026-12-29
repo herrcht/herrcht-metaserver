@@ -160,6 +160,7 @@
     "admin.roles_updated": "Funções atualizadas.",
     "admin.admin_error": "A operação falhou.",
     "admin.keep_last_admin": "A função ADMIN não pode ser removida do último administrador.",
+    "admin.cannot_edit_admin": "A função ADMIN não pode ser editada.",
     "common.account_settings": "Configurações da conta",
     "common.preferences": "Preferências",
     "common.sign_out": "Sair",
