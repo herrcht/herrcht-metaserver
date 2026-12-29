@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/herrcht/herrcht-metaserver/internal/auth"
+	"github.com/herrcht/herrcht-metaserver/internal/domain"
 )
 
 // maxAdminBodyBytes bounds the JSON body of admin mutations.
@@ -154,9 +155,9 @@ func adminDeleteRoleHandler(svc *auth.Service) http.HandlerFunc {
 }
 
 // adminSearchUsersHandler performs a paginated, case-insensitive user
-// search by display name or exact ID. Protected by USER_SEARCH. The users
-// table carries no PII, so the response exposes only internal IDs and
-// display names.
+// search by display name or exact UUID. Protected by USER_SEARCH. The
+// users table carries no PII, so the response exposes only internal UUIDs
+// and display names.
 func adminSearchUsersHandler(svc *auth.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query().Get("query")
@@ -192,7 +193,7 @@ func adminSearchUsersHandler(svc *auth.Service) http.HandlerFunc {
 // effective permissions. Protected by USER_VIEW.
 func adminGetUserHandler(svc *auth.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, ok := pathInt64(w, r.PathValue("id"))
+		id, ok := pathUserID(w, r.PathValue("id"))
 		if !ok {
 			return
 		}
@@ -243,7 +244,7 @@ func adminSetUserRolesHandler(svc *auth.Service) http.HandlerFunc {
 			WriteProblem(w, http.StatusUnauthorized, "Unauthorized", "Authentication is required.")
 			return
 		}
-		id, ok := pathInt64(w, r.PathValue("id"))
+		id, ok := pathUserID(w, r.PathValue("id"))
 		if !ok {
 			return
 		}
@@ -296,9 +297,9 @@ func writeAdminError(w http.ResponseWriter, err error) {
 	case errors.Is(err, auth.ErrLastAdmin):
 		WriteProblem(w, http.StatusConflict, "Last Admin",
 			"The ADMIN role cannot be removed from the last remaining admin user.")
-	case errors.Is(err, auth.ErrProtectedRoleChange):
-		WriteProblem(w, http.StatusConflict, "Protected Role Change",
-			"The ADMIN role must keep its role-management and role-assignment permissions.")
+	case errors.Is(err, auth.ErrAdminRoleImmutable):
+		WriteProblem(w, http.StatusForbidden, "ADMIN Role Immutable",
+			"The built-in ADMIN role is immutable and cannot be renamed, modified, or deleted.")
 	case errors.Is(err, auth.ErrUnknownPermission):
 		WriteProblem(w, http.StatusBadRequest, "Unknown Permission",
 			"One or more permission codes are not part of the catalog.")
@@ -342,6 +343,17 @@ func pathInt64(w http.ResponseWriter, raw string) (int64, bool) {
 		return 0, false
 	}
 	return value, true
+}
+
+// pathUserID parses a canonical UUIDv4 path parameter, writing a 400
+// problem and returning false when invalid.
+func pathUserID(w http.ResponseWriter, raw string) (string, bool) {
+	if !domain.IsValidUserID(raw) {
+		WriteProblem(w, http.StatusBadRequest, "Invalid ID",
+			"The account identifier must be a UUIDv4.")
+		return "", false
+	}
+	return raw, true
 }
 
 // queryInt parses an optional non-negative integer query parameter with a

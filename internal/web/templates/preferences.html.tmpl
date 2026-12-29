@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="{{.Lang}}" data-theme="{{.Theme}}">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="csrf-token" content="{{.CSRFToken}}">
+	<title>{{.Bundle.T "preferences.title"}}</title>
+	<link rel="stylesheet" href="/static/style.css">
+	{{template "head_theme" .}}
+</head>
+<body>
+	{{template "header" .}}
+	<main>
+		<h1>{{.Bundle.T "preferences.heading"}}</h1>
+		<section class="card">
+			<p class="muted">{{.Bundle.T "preferences.hint"}}</p>
+			<div class="pref-row">
+				<span class="pref-row-label" id="theme-label">{{.Bundle.T "common.theme"}}</span>
+				<div class="segmented" role="group" aria-labelledby="theme-label">
+					<button type="button" class="segment" data-theme-set="light">{{.Bundle.T "common.theme_light"}}</button>
+					<button type="button" class="segment" data-theme-set="dark">{{.Bundle.T "common.theme_dark"}}</button>
+					<button type="button" class="segment" data-theme-set="system">{{.Bundle.T "common.theme_system"}}</button>
+				</div>
+			</div>
+			<div class="pref-row">
+				<span class="pref-row-label" id="language-label">{{.Bundle.T "common.language"}}</span>
+				<div class="segmented" role="group" aria-labelledby="language-label">
+					{{range .Languages}}
+					<button type="button" class="segment" data-lang-set="{{.Code}}">{{.Label}}</button>
+					{{end}}
+				</div>
+			</div>
+		</section>
+		<p><a class="back-link" href="/">{{.Bundle.T "common.back_home"}}</a></p>
+	</main>
+	<script>window.MS_AUTHED = {{.AuthedJS}};</script>
+	<script src="/static/app.js"></script>
+</body>
+</html>

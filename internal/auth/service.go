@@ -20,21 +20,21 @@ import (
 // admin flags.
 type AccountStore interface {
 	CreateUserWithIdentity(ctx context.Context, provider, providerUserID, displayName, avatarConfig string) (*domain.User, bool, error)
-	GetUserByID(ctx context.Context, id int64) (*domain.User, error)
-	UpdateUserProfile(ctx context.Context, id int64, profile domain.UserProfile) (*domain.User, error)
-	DeleteUser(ctx context.Context, id int64) error
+	GetUserByID(ctx context.Context, id string) (*domain.User, error)
+	UpdateUserProfile(ctx context.Context, id string, profile domain.UserProfile) (*domain.User, error)
+	DeleteUser(ctx context.Context, id string) error
 	FindIdentity(ctx context.Context, provider, providerUserID string) (*domain.UserIdentity, error)
-	FindUserIdentity(ctx context.Context, userID int64, provider string) (*domain.UserIdentity, error)
-	ListIdentities(ctx context.Context, userID int64) ([]domain.UserIdentity, error)
-	AddIdentity(ctx context.Context, userID int64, provider, providerUserID string) error
-	RemoveIdentity(ctx context.Context, userID int64, provider string) error
+	FindUserIdentity(ctx context.Context, userID string, provider string) (*domain.UserIdentity, error)
+	ListIdentities(ctx context.Context, userID string) ([]domain.UserIdentity, error)
+	AddIdentity(ctx context.Context, userID string, provider, providerUserID string) error
+	RemoveIdentity(ctx context.Context, userID string, provider string) error
 }
 
 // RefreshTokenStore persists the hashed, rotating refresh tokens. Only
 // SHA-256 hashes are stored; plaintext tokens never touch the database.
 type RefreshTokenStore interface {
-	CreateRefreshToken(ctx context.Context, userID int64, tokenHash string, expiresAt time.Time) error
-	ConsumeRefreshToken(ctx context.Context, tokenHash string, now time.Time) (int64, error)
+	CreateRefreshToken(ctx context.Context, userID string, tokenHash string, expiresAt time.Time) error
+	ConsumeRefreshToken(ctx context.Context, tokenHash string, now time.Time) (string, error)
 	RevokeRefreshToken(ctx context.Context, tokenHash string) error
 }
 
@@ -56,13 +56,9 @@ const (
 	PermCommentDeleteAny  = "COMMENT_DELETE_ANY"
 )
 
-// RoleAdminCode is the built-in administrator role. adminEssential
-// Permissions are the permissions the ADMIN role must always retain: an
-// administrator must never be able to strip the ability to manage roles
-// or assign them (anti-lockout).
+// RoleAdminCode is the built-in administrator role. The role is strictly
+// immutable: it cannot be renamed, modified, or deleted.
 const RoleAdminCode = "ADMIN"
-
-var adminEssentialPermissions = []string{PermRoleUpdate, PermUserAssignRole}
 
 // PermissionStore resolves and manages the global RBAC graph: the
 // permission catalog, roles, grants, and global user-role assignments.
@@ -78,10 +74,10 @@ type PermissionStore interface {
 	DeleteRole(ctx context.Context, id int64) error
 	CountRoleUsers(ctx context.Context, roleID int64) (int, error)
 	CountUsersWithRole(ctx context.Context, roleCode string) (int, error)
-	ListUserRoles(ctx context.Context, userID int64) ([]domain.UserRole, error)
-	SetUserRoles(ctx context.Context, userID int64, roleIDs []int64, assignedBy int64) error
-	EffectivePermissions(ctx context.Context, userID int64) ([]string, error)
-	HasPermission(ctx context.Context, userID int64, code string) (bool, error)
+	ListUserRoles(ctx context.Context, userID string) ([]domain.UserRole, error)
+	SetUserRoles(ctx context.Context, userID string, roleIDs []int64, assignedBy string) error
+	EffectivePermissions(ctx context.Context, userID string) ([]string, error)
+	HasPermission(ctx context.Context, userID string, code string) (bool, error)
 	SearchUsers(ctx context.Context, query string, page, size int) ([]domain.User, int, error)
 }
 
@@ -136,9 +132,9 @@ var (
 	// ErrLastAdmin indicates removing the ADMIN role from the last
 	// remaining admin user (anti-lockout).
 	ErrLastAdmin = errors.New("auth: cannot remove the last admin")
-	// ErrProtectedRoleChange indicates a modification that would strip
-	// essential privileges from the ADMIN role.
-	ErrProtectedRoleChange = errors.New("auth: protected role change")
+	// ErrAdminRoleImmutable indicates an attempt to rename, modify, or
+	// delete the built-in ADMIN role.
+	ErrAdminRoleImmutable = errors.New("auth: the ADMIN role is immutable")
 )
 
 // Config configures the authentication service.
@@ -304,7 +300,7 @@ type LoginTx struct {
 	Verifier  string `json:"verifier"`
 	Nonce     string `json:"nonce,omitempty"`   // Google OIDC only
 	Intent    string `json:"intent"`            // IntentLogin or IntentLink
-	UserID    int64  `json:"user_id,omitempty"` // link intent only
+	UserID    string `json:"user_id,omitempty"` // link intent only
 	ReturnTo  string `json:"return_to"`
 	CreatedAt int64  `json:"created_at"`
 }
@@ -324,8 +320,8 @@ func (s *Service) BeginLogin(ctx context.Context, providerName, returnTo string)
 // external identity to an authenticated account. The callback for a link
 // transaction redirects to the account page, never to a provider-chosen
 // path.
-func (s *Service) BeginLink(ctx context.Context, userID int64, providerName string) (string, *http.Cookie, error) {
-	if userID <= 0 {
+func (s *Service) BeginLink(ctx context.Context, userID string, providerName string) (string, *http.Cookie, error) {
+	if !domain.IsValidUserID(userID) {
 		return "", nil, ErrUserNotFound
 	}
 	return s.beginFlow(providerName, LoginTx{
@@ -588,7 +584,7 @@ func safeDisplayName(providerName, candidate string) string {
 // issueCredentials mints the internal access JWT and a fresh rotating
 // refresh token for the account, plus a double-submit CSRF token, and
 // attaches all three to the callback result.
-func (s *Service) issueCredentials(ctx context.Context, result *CallbackResult, userID int64) error {
+func (s *Service) issueCredentials(ctx context.Context, result *CallbackResult, userID string) error {
 	access, refresh, err := s.issueTokenPair(ctx, userID)
 	if err != nil {
 		return err
@@ -615,7 +611,7 @@ func (s *Service) issueCredentials(ctx context.Context, result *CallbackResult, 
 
 // issueTokenPair signs a fresh access JWT and creates a new opaque refresh
 // token (stored hashed), returning both cookies.
-func (s *Service) issueTokenPair(ctx context.Context, userID int64) (*http.Cookie, *http.Cookie, error) {
+func (s *Service) issueTokenPair(ctx context.Context, userID string) (*http.Cookie, *http.Cookie, error) {
 	now := s.now()
 	accessToken, err := s.signer.Sign(userID, now, s.accessTTL)
 	if err != nil {
@@ -654,7 +650,7 @@ func (s *Service) issueTokenPair(ctx context.Context, userID int64) (*http.Cooki
 // It carries only the internal user ID; the profile is loaded on demand so
 // edits are always reflected immediately.
 type Session struct {
-	UserID int64
+	UserID string
 }
 
 // Authenticate validates the internal credentials of a request. A valid,
@@ -697,7 +693,7 @@ func (s *Service) Authenticate(ctx context.Context, r *http.Request) (*Session, 
 // middleware calls it after every successful JWT validation so account
 // deletion invalidates sessions immediately, even while an access JWT is
 // technically unexpired.
-func (s *Service) UserActive(ctx context.Context, userID int64) error {
+func (s *Service) UserActive(ctx context.Context, userID string) error {
 	_, err := s.accounts.GetUserByID(ctx, userID)
 	if err != nil {
 		if errors.Is(err, domain.ErrUserNotFound) {
@@ -735,7 +731,7 @@ func (s *Service) Logout(ctx context.Context, r *http.Request) ([]*http.Cookie, 
 // name, the validated avatar configuration, the UI preferences, and the
 // linked providers.
 type ProfileView struct {
-	UserID          int64
+	UserID          string
 	DisplayName     string
 	AvatarConfig    avatar.Config
 	ThemePreference string
@@ -746,7 +742,7 @@ type ProfileView struct {
 }
 
 // Profile loads the current profile of an account.
-func (s *Service) Profile(ctx context.Context, userID int64) (*ProfileView, error) {
+func (s *Service) Profile(ctx context.Context, userID string) (*ProfileView, error) {
 	user, err := s.accounts.GetUserByID(ctx, userID)
 	if err != nil {
 		return nil, mapStoreError(err)
@@ -774,7 +770,7 @@ type AccountUpdate struct {
 
 // UpdateAccount validates and persists the editable profile fields (in a
 // single atomic UPDATE), then returns the refreshed profile.
-func (s *Service) UpdateAccount(ctx context.Context, userID int64, update AccountUpdate) (*ProfileView, error) {
+func (s *Service) UpdateAccount(ctx context.Context, userID string, update AccountUpdate) (*ProfileView, error) {
 	name, err := domain.ValidateDisplayName(update.DisplayName)
 	if err != nil {
 		return nil, err
@@ -817,7 +813,7 @@ func (s *Service) UpdateAccount(ctx context.Context, userID int64, update Accoun
 // DeleteAccount removes the account; the database cascades remove its
 // identities and refresh tokens. The caller is responsible for clearing
 // the auth cookies.
-func (s *Service) DeleteAccount(ctx context.Context, userID int64) error {
+func (s *Service) DeleteAccount(ctx context.Context, userID string) error {
 	if err := s.accounts.DeleteUser(ctx, userID); err != nil {
 		return mapStoreError(err)
 	}
@@ -829,7 +825,7 @@ func (s *Service) DeleteAccount(ctx context.Context, userID int64) error {
 // (ErrIdentityAlreadyLinked) or when the account already links the
 // provider (ErrProviderAlreadyLinked). The database UNIQUE constraints
 // remain the final guard against races.
-func (s *Service) LinkProvider(ctx context.Context, userID int64, providerName, providerUserID string) error {
+func (s *Service) LinkProvider(ctx context.Context, userID string, providerName, providerUserID string) error {
 	if err := domain.ValidateProvider(providerName); err != nil {
 		return ErrUnknownProvider
 	}
@@ -855,7 +851,7 @@ func (s *Service) LinkProvider(ctx context.Context, userID int64, providerName, 
 // UnlinkProvider removes one provider identity from an account. Removing
 // the last remaining identity is rejected with ErrLastIdentity so accounts
 // can never be orphaned.
-func (s *Service) UnlinkProvider(ctx context.Context, userID int64, providerName string) error {
+func (s *Service) UnlinkProvider(ctx context.Context, userID string, providerName string) error {
 	if err := domain.ValidateProvider(providerName); err != nil {
 		return ErrUnknownProvider
 	}
@@ -888,7 +884,7 @@ func (s *Service) UnlinkProvider(ctx context.Context, userID int64, providerName
 // UserAvatarConfig loads the stored combinatorial avatar of an account.
 // A corrupt stored configuration degrades to the default avatar instead of
 // breaking the endpoint.
-func (s *Service) UserAvatarConfig(ctx context.Context, userID int64) (avatar.Config, error) {
+func (s *Service) UserAvatarConfig(ctx context.Context, userID string) (avatar.Config, error) {
 	user, err := s.accounts.GetUserByID(ctx, userID)
 	if err != nil {
 		return avatar.Config{}, mapStoreError(err)
@@ -948,7 +944,7 @@ func mapStoreError(err error) error {
 // revocations take effect on the very next request.
 
 // audit emits a zero-PII RBAC audit event.
-func (s *Service) audit(action string, actorID int64, keysAndArgs ...any) {
+func (s *Service) audit(action string, actorID string, keysAndArgs ...any) {
 	args := make([]any, 0, len(keysAndArgs)+2)
 	args = append(args, "action", action, "actor_user_id", actorID)
 	args = append(args, keysAndArgs...)
@@ -992,7 +988,7 @@ func (s *Service) GetRoleDetail(ctx context.Context, id int64) (*domain.RoleDeta
 }
 
 // CreateRole validates and creates a role, then audit-logs the change.
-func (s *Service) CreateRole(ctx context.Context, input RoleInput, actorID int64) (*domain.Role, error) {
+func (s *Service) CreateRole(ctx context.Context, input RoleInput, actorID string) (*domain.Role, error) {
 	code, err := domain.ValidateRoleCode(input.Code)
 	if err != nil {
 		return nil, err
@@ -1013,10 +1009,17 @@ func (s *Service) CreateRole(ctx context.Context, input RoleInput, actorID int64
 	return role, nil
 }
 
-// UpdateRole validates and applies a role update. The ADMIN role is
-// protected: it must always retain the essential role-management and
-// role-assignment permissions (anti-lockout).
-func (s *Service) UpdateRole(ctx context.Context, id int64, input RoleInput, actorID int64) (*domain.Role, error) {
+// UpdateRole validates and applies a role update. The built-in ADMIN role
+// is strictly immutable: any rename, metadata edit, or permission change
+// is rejected with ErrAdminRoleImmutable.
+func (s *Service) UpdateRole(ctx context.Context, id int64, input RoleInput, actorID string) (*domain.Role, error) {
+	existing, err := s.permissions.GetRole(ctx, id)
+	if err != nil {
+		return nil, mapStoreRoleError(err)
+	}
+	if existing.Code == RoleAdminCode {
+		return nil, ErrAdminRoleImmutable
+	}
 	name, err := domain.ValidateRoleName(input.Name)
 	if err != nil {
 		return nil, err
@@ -1024,24 +1027,6 @@ func (s *Service) UpdateRole(ctx context.Context, id int64, input RoleInput, act
 	description, err := domain.ValidateRoleDescription(input.Description)
 	if err != nil {
 		return nil, err
-	}
-	// Anti-lockout: the ADMIN role may never lose ROLE_UPDATE or
-	// USER_ASSIGN_ROLE, otherwise the last admin could permanently lock
-	// everyone out of role management.
-	existing, err := s.permissions.GetRole(ctx, id)
-	if err != nil {
-		return nil, mapStoreRoleError(err)
-	}
-	if existing.Code == RoleAdminCode {
-		granted := make(map[string]bool, len(input.Permissions))
-		for _, code := range input.Permissions {
-			granted[code] = true
-		}
-		for _, essential := range adminEssentialPermissions {
-			if !granted[essential] {
-				return nil, ErrProtectedRoleChange
-			}
-		}
 	}
 	role, err := s.permissions.UpdateRole(ctx, id, name, description, input.Priority, input.Permissions)
 	if err != nil {
@@ -1052,7 +1037,7 @@ func (s *Service) UpdateRole(ctx context.Context, id int64, input RoleInput, act
 }
 
 // DeleteRole removes a non-system, unassigned role and audit-logs it.
-func (s *Service) DeleteRole(ctx context.Context, id int64, actorID int64) error {
+func (s *Service) DeleteRole(ctx context.Context, id int64, actorID string) error {
 	role, err := s.permissions.GetRole(ctx, id)
 	if err != nil {
 		return mapStoreRoleError(err)
@@ -1084,7 +1069,7 @@ func (s *Service) SearchUsers(ctx context.Context, query string, page, size int)
 }
 
 // UserRoles returns the global role assignments of a user.
-func (s *Service) UserRoles(ctx context.Context, userID int64) ([]domain.UserRole, error) {
+func (s *Service) UserRoles(ctx context.Context, userID string) ([]domain.UserRole, error) {
 	roles, err := s.permissions.ListUserRoles(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("%w: list user roles: %v", ErrInternal, err)
@@ -1093,7 +1078,7 @@ func (s *Service) UserRoles(ctx context.Context, userID int64) ([]domain.UserRol
 }
 
 // EffectivePermissions returns the user's effective global permissions.
-func (s *Service) EffectivePermissions(ctx context.Context, userID int64) ([]string, error) {
+func (s *Service) EffectivePermissions(ctx context.Context, userID string) ([]string, error) {
 	permissions, err := s.permissions.EffectivePermissions(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("%w: effective permissions: %v", ErrInternal, err)
@@ -1103,7 +1088,7 @@ func (s *Service) EffectivePermissions(ctx context.Context, userID int64) ([]str
 
 // HasPermission reports whether the user's effective permissions include
 // the given code. It is the single check behind RequirePermission.
-func (s *Service) HasPermission(ctx context.Context, userID int64, code string) (bool, error) {
+func (s *Service) HasPermission(ctx context.Context, userID string, code string) (bool, error) {
 	allowed, err := s.permissions.HasPermission(ctx, userID, code)
 	if err != nil {
 		return false, fmt.Errorf("%w: has permission: %v", ErrInternal, err)
@@ -1115,7 +1100,7 @@ func (s *Service) HasPermission(ctx context.Context, userID int64, code string) 
 // to strip the ADMIN role from the last remaining admin user
 // (ErrLastAdmin) so the service can never be locked out of role
 // management.
-func (s *Service) SetUserRoles(ctx context.Context, userID int64, roleIDs []int64, actorID int64) error {
+func (s *Service) SetUserRoles(ctx context.Context, userID string, roleIDs []int64, actorID string) error {
 	if _, err := s.accounts.GetUserByID(ctx, userID); err != nil {
 		return mapStoreError(err)
 	}
@@ -1169,6 +1154,8 @@ func mapStoreRoleError(err error) error {
 		return ErrRoleCodeExists
 	case errors.Is(err, domain.ErrSystemRole):
 		return ErrSystemRole
+	case errors.Is(err, domain.ErrAdminRoleImmutable):
+		return ErrAdminRoleImmutable
 	case errors.Is(err, domain.ErrRoleInUse):
 		return ErrRoleInUse
 	case errors.Is(err, domain.ErrUnknownPermission):

@@ -65,7 +65,9 @@
 			if (role.is_system) {
 				var badge = document.createElement('span');
 				badge.className = 'badge';
-				badge.textContent = i18n.system || 'System';
+				badge.textContent = role.code === 'ADMIN'
+					? (i18n.immutable || 'System · Immutable')
+					: (i18n.system || 'System');
 				info.appendChild(badge);
 			}
 			var meta = document.createElement('span');
@@ -78,14 +80,18 @@
 			var actions = document.createElement('span');
 			actions.className = 'admin-row-actions';
 
-			var editButton = document.createElement('button');
-			editButton.type = 'button';
-			editButton.className = 'button';
-			editButton.textContent = i18n.edit || 'Edit';
-			editButton.addEventListener('click', function () {
-				openRoleForm(role);
-			});
-			actions.appendChild(editButton);
+			// The built-in ADMIN role is immutable: no edit action is
+			// offered, and the API rejects mutations as well.
+			if (role.code !== 'ADMIN') {
+				var editButton = document.createElement('button');
+				editButton.type = 'button';
+				editButton.className = 'button';
+				editButton.textContent = i18n.edit || 'Edit';
+				editButton.addEventListener('click', function () {
+					openRoleForm(role);
+				});
+				actions.appendChild(editButton);
+			}
 
 			if (!role.is_system) {
 				var deleteButton = document.createElement('button');
@@ -205,7 +211,7 @@
 		li.className = 'admin-user-row';
 
 		var info = document.createElement('span');
-		info.textContent = '#' + user.id + ' — ' + user.display_name;
+		info.textContent = user.id + ' — ' + user.display_name;
 		li.appendChild(info);
 
 		var panel = document.createElement('div');

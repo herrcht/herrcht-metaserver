@@ -51,15 +51,16 @@ type Options struct {
 
 // Server renders the web UI pages from embedded templates.
 type Server struct {
-	homeTemplate      *template.Template
-	loginTemplate     *template.Template
-	accountTemplate   *template.Template
-	adminTemplate     *template.Template
-	forbiddenTemplate *template.Template
-	styleCSS          []byte
-	appJS             []byte
-	adminJS           []byte
-	opts              Options
+	homeTemplate        *template.Template
+	loginTemplate       *template.Template
+	accountTemplate     *template.Template
+	preferencesTemplate *template.Template
+	adminTemplate       *template.Template
+	forbiddenTemplate   *template.Template
+	styleCSS            []byte
+	appJS               []byte
+	adminJS             []byte
+	opts                Options
 }
 
 // New parses the embedded templates and builds the web server. Template
@@ -78,15 +79,16 @@ func New(opts Options) *Server {
 		panic("web: read embedded admin.js: " + err.Error())
 	}
 	return &Server{
-		homeTemplate:      parsePage("home.html.tmpl"),
-		loginTemplate:     parsePage("login.html.tmpl"),
-		accountTemplate:   parsePage("account.html.tmpl"),
-		adminTemplate:     parsePage("admin.html.tmpl"),
-		forbiddenTemplate: template.Must(template.New("forbidden").Parse(forbiddenHTML)),
-		styleCSS:          styleCSS,
-		appJS:             appJS,
-		adminJS:           adminJS,
-		opts:              opts,
+		homeTemplate:        parsePage("home.html.tmpl"),
+		loginTemplate:       parsePage("login.html.tmpl"),
+		accountTemplate:     parsePage("account.html.tmpl"),
+		preferencesTemplate: parsePage("preferences.html.tmpl"),
+		adminTemplate:       parsePage("admin.html.tmpl"),
+		forbiddenTemplate:   template.Must(template.New("forbidden").Parse(forbiddenHTML)),
+		styleCSS:            styleCSS,
+		appJS:               appJS,
+		adminJS:             adminJS,
+		opts:                opts,
 	}
 }
 
@@ -135,16 +137,19 @@ func (s *Server) Register(mux *http.ServeMux) {
 	var loginHandler http.Handler = http.HandlerFunc(s.handleLogin)
 	var homeHandler http.Handler = http.HandlerFunc(s.handleHome)
 	var accountHandler http.Handler = http.HandlerFunc(s.handleAccount)
+	var preferencesHandler http.Handler = http.HandlerFunc(s.handlePreferences)
 	var adminHandler http.Handler = http.HandlerFunc(s.handleAdminRBAC)
 	if s.opts.Auth != nil {
 		loginHandler = s.opts.Auth.OptionalUser(loginHandler)
 		homeHandler = s.opts.Auth.OptionalUser(homeHandler)
 		accountHandler = s.opts.Auth.OptionalUser(accountHandler)
+		preferencesHandler = s.opts.Auth.OptionalUser(preferencesHandler)
 		adminHandler = s.opts.Auth.OptionalUser(adminHandler)
 	}
 	mux.Handle("GET /{$}", homeHandler)
 	mux.Handle("GET /login", loginHandler)
 	mux.Handle("GET /account", accountHandler)
+	mux.Handle("GET /preferences", preferencesHandler)
 	mux.Handle("GET /admin/rbac", adminHandler)
 }
 
@@ -157,7 +162,8 @@ type pageData struct {
 	Authed         bool
 	AuthedJS       template.JS
 	AdminAccess    bool
-	UserID         int64
+	UserID         string
+	DisplayName    string
 	CSRFToken      string
 	Languages      []i18n.Language
 	GoogleEnabled  bool
@@ -167,19 +173,14 @@ type pageData struct {
 // homeData is the view model for the home page.
 type homeData struct {
 	pageData
-	DisplayName string // empty when unauthenticated
 }
 
 // handleHome renders the home/status page.
 func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 	profile := s.profileFor(r)
 	data, cookies := s.baseData(r, profile)
-	home := homeData{pageData: data}
-	if profile != nil {
-		home.DisplayName = profile.DisplayName
-	}
 	s.applyCookies(w, cookies)
-	s.render(w, r, s.homeTemplate, home)
+	s.render(w, r, s.homeTemplate, homeData{pageData: data})
 }
 
 // loginData is the view model for the login page.
@@ -217,7 +218,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 // accountData is the view model for the account page.
 type accountData struct {
 	pageData
-	AccountID     int64
+	AccountID     string
 	DisplayName   string
 	RoleBadge     string
 	RoleClass     string
@@ -306,6 +307,21 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, s.accountTemplate, page)
 }
 
+// preferencesData is the view model for the /preferences page.
+type preferencesData struct {
+	pageData
+}
+
+// handlePreferences renders the standalone preferences page. It is
+// available both anonymously and while signed in, so theme and language
+// controls never live inside the account profile.
+func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
+	profile := s.profileFor(r)
+	data, cookies := s.baseData(r, profile)
+	s.applyCookies(w, cookies)
+	s.render(w, r, s.preferencesTemplate, preferencesData{pageData: data})
+}
+
 // adminData is the view model for the /admin/rbac page.
 type adminData struct {
 	pageData
@@ -346,6 +362,7 @@ func (s *Server) handleAdminRBAC(w http.ResponseWriter, r *http.Request) {
 		"roles":       roles,
 		"i18n": map[string]string{
 			"system":              data.Bundle.T("admin.system"),
+			"immutable":           data.Bundle.T("admin.immutable"),
 			"permissions":         data.Bundle.T("admin.permissions"),
 			"user_count":          data.Bundle.T("admin.user_count"),
 			"edit":                data.Bundle.T("admin.edit"),
@@ -375,7 +392,7 @@ func (s *Server) handleAdminRBAC(w http.ResponseWriter, r *http.Request) {
 
 // hasAdminAccess reports whether the user holds any of the admin
 // permissions that unlock the /admin/rbac navigation entry.
-func (s *Server) hasAdminAccess(r *http.Request, userID int64) bool {
+func (s *Server) hasAdminAccess(r *http.Request, userID string) bool {
 	if s.opts.Service == nil {
 		return false
 	}
@@ -446,6 +463,7 @@ func (s *Server) baseData(r *http.Request, profile *auth.ProfileView) (pageData,
 		data.Authed = true
 		data.AuthedJS = "true"
 		data.UserID = profile.UserID
+		data.DisplayName = profile.DisplayName
 		data.AdminAccess = s.hasAdminAccess(r, profile.UserID)
 		if cookie, err := r.Cookie(auth.CSRFCookieName); err == nil {
 			data.CSRFToken = cookie.Value

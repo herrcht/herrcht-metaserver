@@ -101,7 +101,7 @@ func TestAccountUpdateDisplayName(t *testing.T) {
 	cookies, csrf := loggedIn(t, rig)
 
 	var body struct {
-		ID          int64  `json:"id"`
+		ID          string `json:"id"`
 		DisplayName string `json:"display_name"`
 	}
 	rec := doJSON(t, rig, http.MethodPatch, "/api/v1/account", cookies, csrf,
@@ -179,7 +179,8 @@ func TestAccountUpdateAvatarConfig(t *testing.T) {
 		t.Errorf("avatar_config = %v, want the updated selection", body.AvatarConfig)
 	}
 	// The avatar endpoint serves the new configuration.
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/avatars/1", nil)
+	userID := onlyUserID(t, rig)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/avatars/"+userID, nil)
 	avatarRec := httptest.NewRecorder()
 	rig.handler.ServeHTTP(avatarRec, req)
 	if avatarRec.Code != http.StatusOK {
@@ -245,8 +246,9 @@ func TestAccountDelete(t *testing.T) {
 	cookies, csrf := loggedIn(t, rig)
 
 	// A second identity so the delete cascade has something to clean.
+	userID := onlyUserID(t, rig)
 	if _, err := rig.db.Exec(`INSERT INTO user_identities (user_id, provider, provider_user_id, created_at)
-		VALUES (1, 'discord', 'discord-extra', '2026-01-01T00:00:00.000Z')`); err != nil {
+		VALUES (?, 'discord', 'discord-extra', '2026-01-01T00:00:00.000Z')`, userID); err != nil {
 		t.Fatalf("insert extra identity: %v", err)
 	}
 
@@ -409,8 +411,9 @@ func TestLinkFlowSuccess(t *testing.T) {
 	linkDiscordToAccount(t, rig, cookies)
 
 	// The account now links both providers.
+	userID := onlyUserID(t, rig)
 	var providerCount int
-	if err := rig.db.QueryRow(`SELECT COUNT(*) FROM user_identities WHERE user_id = 1`).Scan(&providerCount); err != nil {
+	if err := rig.db.QueryRow(`SELECT COUNT(*) FROM user_identities WHERE user_id = ?`, userID).Scan(&providerCount); err != nil {
 		t.Fatalf("count identities: %v", err)
 	}
 	if providerCount != 2 {
@@ -448,8 +451,9 @@ func TestLinkFlowIdentityAlreadyLinked(t *testing.T) {
 		t.Errorf("Location = %q, want /account?error=identity_already_linked", got)
 	}
 	// Account B was not modified.
+	accountBID := userIDByIdentity(t, rig, "google", "http-test-sub-B")
 	var identityCount int
-	if err := rig.db.QueryRow(`SELECT COUNT(*) FROM user_identities WHERE user_id = 2`).Scan(&identityCount); err != nil {
+	if err := rig.db.QueryRow(`SELECT COUNT(*) FROM user_identities WHERE user_id = ?`, accountBID).Scan(&identityCount); err != nil {
 		t.Fatalf("count identities: %v", err)
 	}
 	if identityCount != 1 {
@@ -472,8 +476,9 @@ func TestLinkFlowProviderAlreadyLinked(t *testing.T) {
 	if got := rec.Result().Header.Get("Location"); got != "/account?error=provider_already_linked" {
 		t.Errorf("Location = %q, want /account?error=provider_already_linked", got)
 	}
+	userID := onlyUserID(t, rig)
 	var identityCount int
-	if err := rig.db.QueryRow(`SELECT COUNT(*) FROM user_identities WHERE user_id = 1`).Scan(&identityCount); err != nil {
+	if err := rig.db.QueryRow(`SELECT COUNT(*) FROM user_identities WHERE user_id = ?`, userID).Scan(&identityCount); err != nil {
 		t.Fatalf("count identities: %v", err)
 	}
 	if identityCount != 2 {
@@ -514,8 +519,9 @@ func TestAccountUpdatePreferences(t *testing.T) {
 		t.Errorf("response = (%q, %q), want (dark, pt)", body.ThemePreference, body.PreferredLanguage)
 	}
 	// Persisted in the database.
+	userID := onlyUserID(t, rig)
 	var theme, language string
-	if err := rig.db.QueryRow(`SELECT theme_preference, preferred_language FROM users WHERE id = 1`).
+	if err := rig.db.QueryRow(`SELECT theme_preference, preferred_language FROM users WHERE id = ?`, userID).
 		Scan(&theme, &language); err != nil {
 		t.Fatalf("query preferences: %v", err)
 	}
@@ -560,8 +566,9 @@ func TestAccountUpdatePreferencesValidation(t *testing.T) {
 		})
 	}
 	// The defaults were never modified by the rejected requests.
+	userID := onlyUserID(t, rig)
 	var theme, language string
-	if err := rig.db.QueryRow(`SELECT theme_preference, preferred_language FROM users WHERE id = 1`).
+	if err := rig.db.QueryRow(`SELECT theme_preference, preferred_language FROM users WHERE id = ?`, userID).
 		Scan(&theme, &language); err != nil {
 		t.Fatalf("query preferences: %v", err)
 	}

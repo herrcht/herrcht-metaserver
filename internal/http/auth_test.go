@@ -12,13 +12,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/herrcht/herrcht-metaserver/internal/auth"
+	"github.com/herrcht/herrcht-metaserver/internal/domain"
 	"github.com/herrcht/herrcht-metaserver/internal/storage"
 )
 
@@ -376,6 +376,33 @@ func countTable(t *testing.T, rig *testRig, table string) int {
 	return count
 }
 
+// onlyUserID returns the single account's UUID from the test database.
+func onlyUserID(t *testing.T, rig *testRig) string {
+	t.Helper()
+	var id string
+	if err := rig.db.QueryRow(`SELECT id FROM users LIMIT 1`).Scan(&id); err != nil {
+		t.Fatalf("query sole user id: %v", err)
+	}
+	if !domain.IsValidUserID(id) {
+		t.Fatalf("user id = %q, want UUIDv4", id)
+	}
+	return id
+}
+
+// userIDByIdentity resolves an account UUID by provider identity.
+func userIDByIdentity(t *testing.T, rig *testRig, provider, providerUserID string) string {
+	t.Helper()
+	var id string
+	if err := rig.db.QueryRow(`SELECT user_id FROM user_identities WHERE provider = ? AND provider_user_id = ?`,
+		provider, providerUserID).Scan(&id); err != nil {
+		t.Fatalf("query user by identity %s/%s: %v", provider, providerUserID, err)
+	}
+	if !domain.IsValidUserID(id) {
+		t.Fatalf("user id = %q, want UUIDv4", id)
+	}
+	return id
+}
+
 func TestLoginEndpointRedirectsToProvider(t *testing.T) {
 	rig := newTestRig(t)
 
@@ -570,7 +597,7 @@ func TestCallbackSecondLoginReusesAccount(t *testing.T) {
 	}
 	secondUserID := meUserID(t, rig, second)
 	if firstUserID != secondUserID {
-		t.Errorf("second login created a new account (%d != %d)", secondUserID, firstUserID)
+		t.Errorf("second login created a new account (%s != %s)", secondUserID, firstUserID)
 	}
 	if got := countTable(t, rig, "users"); got != 1 {
 		t.Errorf("users = %d, want 1", got)
@@ -582,7 +609,7 @@ func TestCallbackSecondLoginReusesAccount(t *testing.T) {
 
 // meUserID extracts the internal user ID from a /me call using the
 // recorder's cookies.
-func meUserID(t *testing.T, rig *testRig, loginRec *httptest.ResponseRecorder) int64 {
+func meUserID(t *testing.T, rig *testRig, loginRec *httptest.ResponseRecorder) string {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
 	for _, cookie := range loginRec.Result().Cookies() {
@@ -594,7 +621,7 @@ func meUserID(t *testing.T, rig *testRig, loginRec *httptest.ResponseRecorder) i
 		t.Fatalf("/me status = %d, want %d", rec.Code, http.StatusOK)
 	}
 	var body struct {
-		ID int64 `json:"id"`
+		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode /me body: %v", err)
@@ -716,7 +743,7 @@ func TestMeReturnsAccountProfile(t *testing.T) {
 		t.Fatalf("status = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body.String())
 	}
 	var body struct {
-		ID           int64             `json:"id"`
+		ID           string            `json:"id"`
 		DisplayName  string            `json:"display_name"`
 		AvatarConfig map[string]string `json:"avatar_config"`
 		AvatarURL    string            `json:"avatar_url"`
@@ -725,8 +752,8 @@ func TestMeReturnsAccountProfile(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode body: %v", err)
 	}
-	if body.ID == 0 {
-		t.Errorf("id = %d, want a generated internal ID", body.ID)
+	if !domain.IsValidUserID(body.ID) {
+		t.Errorf("id = %q, want a generated UUIDv4", body.ID)
 	}
 	if body.DisplayName != "Ada Lovelace" {
 		t.Errorf("display_name = %q", body.DisplayName)
@@ -734,7 +761,7 @@ func TestMeReturnsAccountProfile(t *testing.T) {
 	if body.AvatarConfig["background"] == "" || body.AvatarConfig["accent"] == "" {
 		t.Errorf("avatar_config = %v, want a full catalog selection", body.AvatarConfig)
 	}
-	if body.AvatarURL != "/api/v1/avatars/"+strconv.FormatInt(body.ID, 10) {
+	if body.AvatarURL != "/api/v1/avatars/"+body.ID {
 		t.Errorf("avatar_url = %q, want the internal avatar endpoint", body.AvatarURL)
 	}
 	if len(body.Linked) != 1 || body.Linked[0] != "google" {

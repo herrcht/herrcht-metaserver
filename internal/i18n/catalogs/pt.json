@@ -12,11 +12,9 @@
     "common.theme_system": "Sistema",
     "common.language": "Idioma",
     "common.not_configured": "não configurado neste servidor",
-
     "home.blurb": "Você está navegando no catálogo público. Entre para votar, comentar e enviar servidores.",
     "home.signed_in_as": "Conectado como",
     "home.account_settings": "Configurações da conta",
-
     "login.title": "Entrar — Herrcht Metaserver",
     "login.heading": "Entrar",
     "login.disclaimer": "A autenticação é restrita estritamente ao catálogo Herrcht — nada tem a ver com suas contas de servidores de jogo.",
@@ -27,7 +25,6 @@
     "login.error.access_denied": "O login foi cancelado. Você pode tentar novamente a qualquer momento.",
     "login.error.session_expired": "Sua sessão terminou. Entre novamente.",
     "login.error.generic": "Falha no login. Tente novamente.",
-
     "account.title": "Conta — Herrcht Metaserver",
     "account.heading": "Conta",
     "account.profile": "Perfil",
@@ -74,7 +71,6 @@
     "account.message.linked_discord": "Conta Discord vinculada com sucesso.",
     "account.message.linked_unknown": "A ação foi concluída, mas o nome do provedor não foi reconhecido.",
     "account.message.welcome": "Bem-vindo ao catálogo Herrcht! Defina seu nome de exibição e seu avatar abaixo.",
-
     "avatar.category.background": "Fundo",
     "avatar.category.head": "Forma",
     "avatar.category.eyes": "Olhos",
@@ -82,7 +78,6 @@
     "avatar.category.headgear": "Acessório",
     "avatar.category.accent": "Destaque",
     "avatar.category.skin": "Tom de pele",
-
     "avatar.part.background.midnight": "Meia-noite",
     "avatar.part.background.dusk": "Crepúsculo",
     "avatar.part.background.aurora": "Aurora com pontos",
@@ -91,28 +86,24 @@
     "avatar.part.background.ocean": "Oceano com anéis",
     "avatar.part.background.paper": "Papel",
     "avatar.part.background.nebula": "Nebulosa com anéis",
-
     "avatar.part.head.circle": "Círculo",
     "avatar.part.head.rounded": "Arredondado",
     "avatar.part.head.shield": "Escudo",
     "avatar.part.head.hex": "Hexágono",
     "avatar.part.head.square": "Quadrado",
     "avatar.part.head.pill": "Pílula",
-
     "avatar.part.eyes.dots": "Pontos",
     "avatar.part.eyes.happy": "Felizes",
     "avatar.part.eyes.wink": "Piscadela",
     "avatar.part.eyes.sleepy": "Sonolentos",
     "avatar.part.eyes.spark": "Brilho",
     "avatar.part.eyes.wide": "Abertos",
-
     "avatar.part.mouth.smile": "Sorriso",
     "avatar.part.mouth.grin": "Sorriso largo",
     "avatar.part.mouth.neutral": "Neutro",
     "avatar.part.mouth.open": "Aberto",
     "avatar.part.mouth.cat": "Gatinho",
     "avatar.part.mouth.smirk": "Sorriso torto",
-
     "avatar.part.headgear.none": "Nenhum",
     "avatar.part.headgear.cap": "Boné",
     "avatar.part.headgear.crown": "Coroa",
@@ -120,7 +111,6 @@
     "avatar.part.headgear.antenna": "Antena",
     "avatar.part.headgear.bandana": "Bandana",
     "avatar.part.headgear.beanie": "Gorro",
-
     "avatar.part.accent.teal": "Verde-azulado",
     "avatar.part.accent.coral": "Coral",
     "avatar.part.accent.amber": "Âmbar",
@@ -129,7 +119,6 @@
     "avatar.part.accent.lime": "Lima",
     "avatar.part.accent.rose": "Rosa",
     "avatar.part.accent.slate": "Ardósia",
-
     "avatar.part.skin.porcelain": "Porcelana",
     "avatar.part.skin.sand": "Areia",
     "avatar.part.skin.honey": "Mel",
@@ -138,13 +127,12 @@
     "avatar.part.skin.chestnut": "Castanha",
     "avatar.part.skin.cocoa": "Cacau",
     "avatar.part.skin.espresso": "Café",
-
     "admin.nav": "Administração",
     "admin.title": "Administração — Herrcht Metaserver",
     "admin.heading": "Administração",
     "admin.forbidden": "Você não tem permissão para visualizar esta página.",
     "admin.roles": "Funções",
-    "admin.roles_hint": "Funções agrupam permissões. Funções do sistema são protegidas contra exclusão.",
+    "admin.roles_hint": "Funções agrupam permissões. Funções do sistema são protegidas contra exclusão, e a função ADMIN integrada é estritamente imutável.",
     "admin.role_code": "Código",
     "admin.role_name": "Nome",
     "admin.role_description": "Descrição",
@@ -171,6 +159,14 @@
     "admin.role_deleted": "Função excluída.",
     "admin.roles_updated": "Funções atualizadas.",
     "admin.admin_error": "A operação falhou.",
-    "admin.keep_last_admin": "A função ADMIN não pode ser removida do último administrador."
+    "admin.keep_last_admin": "A função ADMIN não pode ser removida do último administrador.",
+    "common.account_settings": "Configurações da conta",
+    "common.preferences": "Preferências",
+    "common.sign_out": "Sair",
+    "common.account_menu": "Menu da conta",
+    "preferences.title": "Preferências — Herrcht Metaserver",
+    "preferences.heading": "Preferências",
+    "preferences.hint": "Escolha a aparência do catálogo e o idioma usado. Estas preferências são salvas neste navegador quando você não está conectado e na sua conta quando está conectado.",
+    "admin.immutable": "Sistema · Imutável"
   }
 }

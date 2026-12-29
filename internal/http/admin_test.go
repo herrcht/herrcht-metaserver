@@ -9,11 +9,12 @@ import (
 	"testing"
 
 	"github.com/herrcht/herrcht-metaserver/internal/auth"
+	"github.com/herrcht/herrcht-metaserver/internal/domain"
 )
 
 // grantRole assigns a seeded role to a user via direct SQL, bypassing the
 // admin API (which is what these tests exercise).
-func grantRole(t *testing.T, rig *testRig, userID int64, roleCode string) int64 {
+func grantRole(t *testing.T, rig *testRig, userID string, roleCode string) int64 {
 	t.Helper()
 	var roleID int64
 	if err := rig.db.QueryRow(`SELECT id FROM roles WHERE code = ?`, roleCode).Scan(&roleID); err != nil {
@@ -31,7 +32,7 @@ func adminRig(t *testing.T) (*testRig, []*http.Cookie, string) {
 	t.Helper()
 	rig := newTestRig(t)
 	cookies, csrf := loggedIn(t, rig)
-	grantRole(t, rig, 1, auth.RoleAdminCode)
+	grantRole(t, rig, onlyUserID(t, rig), auth.RoleAdminCode)
 	return rig, cookies, csrf
 }
 
@@ -229,25 +230,66 @@ func TestAdminRoleUpdateAndDelete(t *testing.T) {
 		t.Errorf("role permissions = %d, want 2 after update", perms)
 	}
 
-	// The ADMIN role may not lose its essential permissions.
+	// The ADMIN role is strictly immutable: renaming, permission changes,
+	// and deletion are all rejected with a clear 403 problem.
 	var adminID int64
 	if err := rig.db.QueryRow(`SELECT id FROM roles WHERE code = 'ADMIN'`).Scan(&adminID); err != nil {
 		t.Fatalf("query admin role: %v", err)
 	}
-	rec = doJSON(t, rig, http.MethodPatch, "/api/v1/admin/roles/"+itoa64(adminID), cookies, csrf,
-		map[string]any{"name": "Administrator", "permissions": []string{"ROLE_VIEW"}}, nil)
-	if rec.Code != http.StatusConflict {
-		t.Errorf("ADMIN strip essential permissions = %d, want %d", rec.Code, http.StatusConflict)
+	for name, test := range map[string]struct {
+		method  string
+		payload map[string]any
+	}{
+		"rename": {http.MethodPatch, map[string]any{
+			"name": "Renamed Administrator", "description": "changed", "priority": 1,
+			"permissions": []string{"ROLE_VIEW"},
+		}},
+		"strip permissions": {http.MethodPatch, map[string]any{
+			"name": "Administrator", "permissions": []string{"ROLE_VIEW"},
+		}},
+		"delete": {http.MethodDelete, nil},
+	} {
+		t.Run("ADMIN "+name, func(t *testing.T) {
+			path := "/api/v1/admin/roles/" + itoa64(adminID)
+			var body any
+			rec := doJSON(t, rig, test.method, path, cookies, csrf, test.payload, &body)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want %d (body: %s)", rec.Code, http.StatusForbidden, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), "immutable") {
+				t.Errorf("rejection is not explicit about immutability: %s", rec.Body.String())
+			}
+		})
+	}
+	// The ADMIN role and all of its grants survived untouched.
+	var adminName string
+	if err := rig.db.QueryRow(`SELECT name FROM roles WHERE id = ?`, adminID).Scan(&adminName); err != nil {
+		t.Fatalf("query admin name: %v", err)
+	}
+	if adminName != "Administrator" {
+		t.Errorf("ADMIN name = %q, want the immutable seeded name", adminName)
+	}
+	var adminPerms int
+	if err := rig.db.QueryRow(`SELECT COUNT(*) FROM role_permissions WHERE role_id = ?`, adminID).Scan(&adminPerms); err != nil {
+		t.Fatalf("count admin permissions: %v", err)
+	}
+	if adminPerms != 12 {
+		t.Errorf("ADMIN permissions = %d, want 12", adminPerms)
 	}
 
-	// System roles cannot be deleted.
-	rec = doJSON(t, rig, http.MethodDelete, "/api/v1/admin/roles/"+itoa64(adminID), cookies, csrf, nil, nil)
+	// Other system roles remain protected from deletion (409).
+	var modRoleID int64
+	if err := rig.db.QueryRow(`SELECT id FROM roles WHERE code = 'MODERATOR'`).Scan(&modRoleID); err != nil {
+		t.Fatalf("query moderator role: %v", err)
+	}
+	rec = doJSON(t, rig, http.MethodDelete, "/api/v1/admin/roles/"+itoa64(modRoleID), cookies, csrf, nil, nil)
 	if rec.Code != http.StatusConflict {
 		t.Errorf("delete system role = %d, want %d", rec.Code, http.StatusConflict)
 	}
 
 	// Assigned roles cannot be deleted.
-	if _, err := rig.db.Exec(`INSERT INTO user_roles (user_id, role_id, assigned_at) VALUES (1, ?, '2026-01-01T00:00:00.000Z')`, created.ID); err != nil {
+	adminUserID := onlyUserID(t, rig)
+	if _, err := rig.db.Exec(`INSERT INTO user_roles (user_id, role_id, assigned_at) VALUES (?, ?, '2026-01-01T00:00:00.000Z')`, adminUserID, created.ID); err != nil {
 		t.Fatalf("assign role: %v", err)
 	}
 	rec = doJSON(t, rig, http.MethodDelete, "/api/v1/admin/roles/"+itoa64(created.ID), cookies, csrf, nil, nil)
@@ -269,21 +311,25 @@ func TestAdminUserSearch(t *testing.T) {
 	rig, cookies, _ := adminRig(t)
 
 	// Additional users with searchable names.
+	extraIDs := []string{
+		"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+	}
 	for i, name := range []string{"Grace Hopper", "alan turing"} {
 		subject := "search-sub-" + itoa64(int64(i))
 		if _, err := rig.db.Exec(`INSERT INTO users (id, display_name, avatar_config) VALUES (?, ?, '{}')`,
-			int64(10+i), name); err != nil {
+			extraIDs[i], name); err != nil {
 			t.Fatalf("insert user: %v", err)
 		}
 		if _, err := rig.db.Exec(`INSERT INTO user_identities (user_id, provider, provider_user_id, created_at) VALUES (?, 'google', ?, '2026-01-01T00:00:00.000Z')`,
-			int64(10+i), subject); err != nil {
+			extraIDs[i], subject); err != nil {
 			t.Fatalf("insert identity: %v", err)
 		}
 	}
 
 	var result struct {
 		Items []struct {
-			ID          int64  `json:"id"`
+			ID          string `json:"id"`
 			DisplayName string `json:"display_name"`
 		} `json:"items"`
 		Page  int `json:"page"`
@@ -300,13 +346,18 @@ func TestAdminUserSearch(t *testing.T) {
 		t.Errorf("search GRACE = %+v, want Grace Hopper", result)
 	}
 
-	// Exact ID match.
-	rec = doJSON(t, rig, http.MethodGet, "/api/v1/admin/users?query=10", cookies, "", nil, &result)
+	// Exact UUID match.
+	rec = doJSON(t, rig, http.MethodGet, "/api/v1/admin/users?query="+extraIDs[0], cookies, "", nil, &result)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
 	}
-	if result.Total != 1 || len(result.Items) != 1 || result.Items[0].ID != 10 {
-		t.Errorf("search ID 10 = %+v, want exactly user 10", result)
+	if result.Total != 1 || len(result.Items) != 1 || result.Items[0].ID != extraIDs[0] {
+		t.Errorf("search ID %s = %+v, want exactly that user", extraIDs[0], result)
+	}
+	// Legacy numeric IDs no longer match.
+	rec = doJSON(t, rig, http.MethodGet, "/api/v1/admin/users?query=10", cookies, "", nil, &result)
+	if rec.Code != http.StatusOK || result.Total != 0 {
+		t.Errorf("search numeric legacy ID = status %d total %d, want 200/0", rec.Code, result.Total)
 	}
 
 	// Pagination.
@@ -330,13 +381,13 @@ func TestAdminUserSearch(t *testing.T) {
 
 	// User detail: profile + roles + effective permissions.
 	var detail struct {
-		ID          int64    `json:"id"`
+		ID          string   `json:"id"`
 		DisplayName string   `json:"display_name"`
 		Roles       []any    `json:"roles"`
 		Permissions []string `json:"permissions"`
 	}
-	grantRole(t, rig, 10, "MODERATOR")
-	rec = doJSON(t, rig, http.MethodGet, "/api/v1/admin/users/10", cookies, "", nil, &detail)
+	grantRole(t, rig, extraIDs[0], "MODERATOR")
+	rec = doJSON(t, rig, http.MethodGet, "/api/v1/admin/users/"+extraIDs[0], cookies, "", nil, &detail)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("user detail status = %d, want %d", rec.Code, http.StatusOK)
 	}
@@ -348,25 +399,33 @@ func TestAdminUserSearch(t *testing.T) {
 	}
 
 	// Unknown user.
-	rec = doJSON(t, rig, http.MethodGet, "/api/v1/admin/users/9999", cookies, "", nil, nil)
+	rec = doJSON(t, rig, http.MethodGet, "/api/v1/admin/users/11111111-1111-4111-8111-111111111111", cookies, "", nil, nil)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("unknown user = %d, want %d", rec.Code, http.StatusNotFound)
+	}
+	// Malformed user ID (legacy numeric included).
+	for _, bad := range []string{"1", "9999", "not-a-uuid", "11111111-1111-4111-8111-11111111111A"} {
+		rec = doJSON(t, rig, http.MethodGet, "/api/v1/admin/users/"+bad, cookies, "", nil, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("malformed user ID %q = %d, want %d", bad, rec.Code, http.StatusBadRequest)
+		}
 	}
 }
 
 func TestAdminRoleAssignmentAndImmediateRevocation(t *testing.T) {
 	rig := newTestRig(t)
 
-	// User 1 becomes the admin.
+	// The first logged-in user becomes the admin.
 	adminCookies, adminCSRF := loggedIn(t, rig)
-	grantRole(t, rig, 1, auth.RoleAdminCode)
+	adminUserID := onlyUserID(t, rig)
+	grantRole(t, rig, adminUserID, auth.RoleAdminCode)
 
 	// Register a second account through the provider flow.
 	rig.google.setSubject("second-sub")
 	secondRec := performGoogleLogin(t, rig, "/")
 	secondCookies := sessionCookies(t, secondRec)
 	var second struct {
-		ID int64 `json:"id"`
+		ID string `json:"id"`
 	}
 	meReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
 	for _, cookie := range secondCookies {
@@ -377,8 +436,8 @@ func TestAdminRoleAssignmentAndImmediateRevocation(t *testing.T) {
 	if err := json.Unmarshal(meRec.Body.Bytes(), &second); err != nil {
 		t.Fatalf("decode second /me: %v", err)
 	}
-	if second.ID == 0 || second.ID == 1 {
-		t.Fatalf("second user ID = %d, want a distinct account", second.ID)
+	if !domain.IsValidUserID(second.ID) || second.ID == adminUserID {
+		t.Fatalf("second user ID = %q, want a distinct UUIDv4 account", second.ID)
 	}
 
 	// The admin assigns MODERATOR to the second account via the API.
@@ -386,7 +445,7 @@ func TestAdminRoleAssignmentAndImmediateRevocation(t *testing.T) {
 	if err := rig.db.QueryRow(`SELECT id FROM roles WHERE code = 'MODERATOR'`).Scan(&modID); err != nil {
 		t.Fatalf("query moderator role: %v", err)
 	}
-	rec := doJSON(t, rig, http.MethodPut, "/api/v1/admin/users/"+itoa64(second.ID)+"/roles", adminCookies, adminCSRF,
+	rec := doJSON(t, rig, http.MethodPut, "/api/v1/admin/users/"+second.ID+"/roles", adminCookies, adminCSRF,
 		map[string]any{"role_ids": []int64{modID}}, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("assign roles status = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body.String())
@@ -417,7 +476,7 @@ func TestAdminRoleAssignmentAndImmediateRevocation(t *testing.T) {
 	}
 
 	// Revoking the role takes effect on the very next request.
-	rec = doJSON(t, rig, http.MethodPut, "/api/v1/admin/users/"+itoa64(second.ID)+"/roles", adminCookies, adminCSRF,
+	rec = doJSON(t, rig, http.MethodPut, "/api/v1/admin/users/"+second.ID+"/roles", adminCookies, adminCSRF,
 		map[string]any{"role_ids": []int64{}}, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("revoke roles status = %d, want %d", rec.Code, http.StatusOK)
@@ -438,11 +497,12 @@ func TestAdminLastAdminProtection(t *testing.T) {
 	rig, cookies, csrf := adminRig(t)
 
 	// The logged-in user is the only ADMIN: demoting self must fail.
+	adminUserID := onlyUserID(t, rig)
 	var userRoleID int64
 	if err := rig.db.QueryRow(`SELECT id FROM roles WHERE code = 'USER'`).Scan(&userRoleID); err != nil {
 		t.Fatalf("query user role: %v", err)
 	}
-	rec := doJSON(t, rig, http.MethodPut, "/api/v1/admin/users/1/roles", cookies, csrf,
+	rec := doJSON(t, rig, http.MethodPut, "/api/v1/admin/users/"+adminUserID+"/roles", cookies, csrf,
 		map[string]any{"role_ids": []int64{userRoleID}}, nil)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("last-admin demotion = %d, want %d (body: %s)", rec.Code, http.StatusConflict, rec.Body.String())
@@ -461,13 +521,14 @@ func TestAdminLastAdminProtection(t *testing.T) {
 	if err := rig.db.QueryRow(`SELECT id FROM roles WHERE code = 'ADMIN'`).Scan(&adminID); err != nil {
 		t.Fatalf("query admin role: %v", err)
 	}
-	if _, err := rig.db.Exec(`INSERT INTO users (id, display_name, avatar_config) VALUES (2, 'Second Admin', '{}')`); err != nil {
+	secondAdminID := domain.NewUserID()
+	if _, err := rig.db.Exec(`INSERT INTO users (id, display_name, avatar_config) VALUES (?, 'Second Admin', '{}')`, secondAdminID); err != nil {
 		t.Fatalf("insert second user: %v", err)
 	}
-	if _, err := rig.db.Exec(`INSERT INTO user_roles (user_id, role_id, assigned_at) VALUES (2, ?, '2026-01-01T00:00:00.000Z')`, adminID); err != nil {
+	if _, err := rig.db.Exec(`INSERT INTO user_roles (user_id, role_id, assigned_at) VALUES (?, ?, '2026-01-01T00:00:00.000Z')`, secondAdminID, adminID); err != nil {
 		t.Fatalf("grant second admin: %v", err)
 	}
-	rec = doJSON(t, rig, http.MethodPut, "/api/v1/admin/users/1/roles", cookies, csrf,
+	rec = doJSON(t, rig, http.MethodPut, "/api/v1/admin/users/"+adminUserID+"/roles", cookies, csrf,
 		map[string]any{"role_ids": []int64{userRoleID}}, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("demotion with another admin = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body.String())

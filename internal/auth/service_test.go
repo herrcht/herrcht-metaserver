@@ -55,15 +55,14 @@ func (f *fakeProvider) ExchangeCode(_ context.Context, code, verifier, nonce str
 // memoryAccounts is an in-memory AccountStore for service tests. It
 // enforces the same uniqueness rules as the SQL schema.
 type memoryAccounts struct {
-	users      map[int64]*domain.User
+	users      map[string]*domain.User
 	identities []domain.UserIdentity
-	nextID     int64
 
 	createErr error
 }
 
 func newMemoryAccounts() *memoryAccounts {
-	return &memoryAccounts{users: make(map[int64]*domain.User), nextID: 1}
+	return &memoryAccounts{users: make(map[string]*domain.User)}
 }
 
 func (m *memoryAccounts) CreateUserWithIdentity(_ context.Context, provider, providerUserID, displayName, avatarConfig string) (*domain.User, bool, error) {
@@ -81,9 +80,8 @@ func (m *memoryAccounts) CreateUserWithIdentity(_ context.Context, provider, pro
 			return m.users[identity.UserID], false, nil
 		}
 	}
-	m.nextID++
 	user := &domain.User{
-		ID:                m.nextID,
+		ID:                domain.NewUserID(),
 		DisplayName:       displayName,
 		AvatarConfig:      avatarConfig,
 		ThemePreference:   domain.ThemeSystem,
@@ -102,7 +100,7 @@ func (m *memoryAccounts) CreateUserWithIdentity(_ context.Context, provider, pro
 	return user, true, nil
 }
 
-func (m *memoryAccounts) GetUserByID(_ context.Context, id int64) (*domain.User, error) {
+func (m *memoryAccounts) GetUserByID(_ context.Context, id string) (*domain.User, error) {
 	user, ok := m.users[id]
 	if !ok {
 		return nil, domain.ErrUserNotFound
@@ -110,7 +108,7 @@ func (m *memoryAccounts) GetUserByID(_ context.Context, id int64) (*domain.User,
 	return user, nil
 }
 
-func (m *memoryAccounts) UpdateUserProfile(_ context.Context, id int64, profile domain.UserProfile) (*domain.User, error) {
+func (m *memoryAccounts) UpdateUserProfile(_ context.Context, id string, profile domain.UserProfile) (*domain.User, error) {
 	user, ok := m.users[id]
 	if !ok {
 		return nil, domain.ErrUserNotFound
@@ -123,7 +121,7 @@ func (m *memoryAccounts) UpdateUserProfile(_ context.Context, id int64, profile 
 	return user, nil
 }
 
-func (m *memoryAccounts) DeleteUser(_ context.Context, id int64) error {
+func (m *memoryAccounts) DeleteUser(_ context.Context, id string) error {
 	if _, ok := m.users[id]; !ok {
 		return domain.ErrUserNotFound
 	}
@@ -150,7 +148,7 @@ func (m *memoryAccounts) FindIdentity(_ context.Context, provider, providerUserI
 	return nil, domain.ErrIdentityNotFound
 }
 
-func (m *memoryAccounts) FindUserIdentity(_ context.Context, userID int64, provider string) (*domain.UserIdentity, error) {
+func (m *memoryAccounts) FindUserIdentity(_ context.Context, userID string, provider string) (*domain.UserIdentity, error) {
 	if err := domain.ValidateProvider(provider); err != nil {
 		return nil, err
 	}
@@ -162,7 +160,7 @@ func (m *memoryAccounts) FindUserIdentity(_ context.Context, userID int64, provi
 	return nil, domain.ErrIdentityNotFound
 }
 
-func (m *memoryAccounts) ListIdentities(_ context.Context, userID int64) ([]domain.UserIdentity, error) {
+func (m *memoryAccounts) ListIdentities(_ context.Context, userID string) ([]domain.UserIdentity, error) {
 	out := make([]domain.UserIdentity, 0, 2)
 	for _, identity := range m.identities {
 		if identity.UserID == userID {
@@ -173,7 +171,7 @@ func (m *memoryAccounts) ListIdentities(_ context.Context, userID int64) ([]doma
 	return out, nil
 }
 
-func (m *memoryAccounts) AddIdentity(_ context.Context, userID int64, provider, providerUserID string) error {
+func (m *memoryAccounts) AddIdentity(_ context.Context, userID string, provider, providerUserID string) error {
 	if err := domain.ValidateProvider(provider); err != nil {
 		return err
 	}
@@ -196,7 +194,7 @@ func (m *memoryAccounts) AddIdentity(_ context.Context, userID int64, provider, 
 	return nil
 }
 
-func (m *memoryAccounts) RemoveIdentity(_ context.Context, userID int64, provider string) error {
+func (m *memoryAccounts) RemoveIdentity(_ context.Context, userID string, provider string) error {
 	for i, identity := range m.identities {
 		if identity.UserID == userID && identity.Provider == provider {
 			m.identities = append(m.identities[:i], m.identities[i+1:]...)
@@ -237,16 +235,16 @@ func (stubPermissions) CountRoleUsers(context.Context, int64) (int, error) {
 func (stubPermissions) CountUsersWithRole(context.Context, string) (int, error) {
 	return 0, nil
 }
-func (stubPermissions) ListUserRoles(context.Context, int64) ([]domain.UserRole, error) {
+func (stubPermissions) ListUserRoles(context.Context, string) ([]domain.UserRole, error) {
 	return nil, nil
 }
-func (stubPermissions) SetUserRoles(context.Context, int64, []int64, int64) error {
+func (stubPermissions) SetUserRoles(context.Context, string, []int64, string) error {
 	return nil
 }
-func (stubPermissions) EffectivePermissions(context.Context, int64) ([]string, error) {
+func (stubPermissions) EffectivePermissions(context.Context, string) ([]string, error) {
 	return nil, nil
 }
-func (stubPermissions) HasPermission(context.Context, int64, string) (bool, error) {
+func (stubPermissions) HasPermission(context.Context, string, string) (bool, error) {
 	return false, nil
 }
 func (stubPermissions) SearchUsers(context.Context, string, int, int) ([]domain.User, int, error) {
@@ -259,7 +257,7 @@ type memoryTokens struct {
 }
 
 type memoryTokenRow struct {
-	userID    int64
+	userID    string
 	expiresAt time.Time
 	revoked   bool
 }
@@ -268,15 +266,15 @@ func newMemoryTokens() *memoryTokens {
 	return &memoryTokens{rows: make(map[string]*memoryTokenRow)}
 }
 
-func (m *memoryTokens) CreateRefreshToken(_ context.Context, userID int64, tokenHash string, expiresAt time.Time) error {
+func (m *memoryTokens) CreateRefreshToken(_ context.Context, userID string, tokenHash string, expiresAt time.Time) error {
 	m.rows[tokenHash] = &memoryTokenRow{userID: userID, expiresAt: expiresAt}
 	return nil
 }
 
-func (m *memoryTokens) ConsumeRefreshToken(_ context.Context, tokenHash string, now time.Time) (int64, error) {
+func (m *memoryTokens) ConsumeRefreshToken(_ context.Context, tokenHash string, now time.Time) (string, error) {
 	row, ok := m.rows[tokenHash]
 	if !ok || row.revoked || !row.expiresAt.After(now) {
-		return 0, domain.ErrTokenInvalid
+		return "", domain.ErrTokenInvalid
 	}
 	row.revoked = true
 	return row.userID, nil
@@ -344,11 +342,11 @@ func (e *testEnv) beginLogin(t *testing.T, providerName, returnTo string) *http.
 }
 
 // beginLink performs BeginLink and returns the transaction cookie.
-func (e *testEnv) beginLink(t *testing.T, userID int64, providerName string) *http.Cookie {
+func (e *testEnv) beginLink(t *testing.T, userID string, providerName string) *http.Cookie {
 	t.Helper()
 	_, cookie, err := e.svc.BeginLink(context.Background(), userID, providerName)
 	if err != nil {
-		t.Fatalf("BeginLink(%d, %q) returned error: %v", userID, providerName, err)
+		t.Fatalf("BeginLink(%q, %q) returned error: %v", userID, providerName, err)
 	}
 	return cookie
 }
@@ -425,19 +423,20 @@ func TestBeginLoginRejectsInvalidInput(t *testing.T) {
 func TestBeginLinkCarriesIntentAndUser(t *testing.T) {
 	env := googleEnv(t)
 
-	_, cookie, err := env.svc.BeginLink(context.Background(), 42, ProviderDiscord)
+	const linkUUID = "44444444-4444-4444-8444-444444444444"
+	_, cookie, err := env.svc.BeginLink(context.Background(), linkUUID, ProviderDiscord)
 	if err != nil {
 		t.Fatalf("BeginLink() returned error: %v", err)
 	}
 	tx := env.openTx(t, cookie)
-	if tx.Intent != IntentLink || tx.UserID != 42 {
-		t.Errorf("tx = %+v, want intent=link user_id=42", tx)
+	if tx.Intent != IntentLink || tx.UserID != linkUUID {
+		t.Errorf("tx = %+v, want intent=link user_id=%s", tx, linkUUID)
 	}
 	if tx.ReturnTo != "/account" {
 		t.Errorf("tx.ReturnTo = %q, want /account", tx.ReturnTo)
 	}
-	if _, _, err := env.svc.BeginLink(context.Background(), 0, ProviderDiscord); !errors.Is(err, ErrUserNotFound) {
-		t.Errorf("BeginLink(user 0) = %v, want ErrUserNotFound", err)
+	if _, _, err := env.svc.BeginLink(context.Background(), "0", ProviderDiscord); !errors.Is(err, ErrUserNotFound) {
+		t.Errorf("BeginLink(legacy numeric ID) = %v, want ErrUserNotFound", err)
 	}
 }
 
@@ -543,7 +542,7 @@ func TestCompleteCallbackExistingIdentitySignsIn(t *testing.T) {
 		t.Fatalf("verify second access token: %v", err)
 	}
 	if secondUserID != firstUserID {
-		t.Errorf("second login created a new account (%d != %d)", secondUserID, firstUserID)
+		t.Errorf("second login created a new account (%s != %s)", secondUserID, firstUserID)
 	}
 	if len(env.accounts.users) != 1 {
 		t.Errorf("users = %d, want 1", len(env.accounts.users))
@@ -615,7 +614,7 @@ func TestCompleteCallbackProviderDenial(t *testing.T) {
 	}
 
 	// Link intent: back to the account page.
-	tx = env.beginLink(t, 1, ProviderGoogle)
+	tx = env.beginLink(t, "55555555-5555-4555-8555-555555555555", ProviderGoogle)
 	result, err = env.completeCallback(t, ProviderGoogle, tx, query)
 	if err != nil {
 		t.Fatalf("CompleteCallback(link) returned error: %v", err)
@@ -626,7 +625,7 @@ func TestCompleteCallbackProviderDenial(t *testing.T) {
 }
 
 // linkUser registers a user through the full login flow and returns its ID.
-func (e *testEnv) linkUser(t *testing.T, providerName, providerUserID, displayName string) int64 {
+func (e *testEnv) linkUser(t *testing.T, providerName, providerUserID, displayName string) string {
 	t.Helper()
 	e.svc.providers[providerName] = &fakeProvider{
 		name: providerName,
@@ -803,7 +802,7 @@ func TestAuthenticateValidAccessToken(t *testing.T) {
 		t.Fatalf("Authenticate() returned error: %v", err)
 	}
 	if session == nil || session.UserID != userID {
-		t.Errorf("session = %+v, want user %d", session, userID)
+		t.Errorf("session = %+v, want user %s", session, userID)
 	}
 	if len(rotated) != 0 {
 		t.Errorf("a valid access token must not rotate cookies, got %d", len(rotated))
@@ -835,7 +834,7 @@ func TestAuthenticateRotatesExpiredAccessToken(t *testing.T) {
 		t.Fatalf("Authenticate() returned error: %v", err)
 	}
 	if session == nil || session.UserID != userID {
-		t.Fatalf("session = %+v, want user %d", session, userID)
+		t.Fatalf("session = %+v, want user %s", session, userID)
 	}
 	// Both cookies are rotated for this very request.
 	if len(rotated) != 2 {
@@ -991,7 +990,7 @@ func TestProfileAndAvatarConfig(t *testing.T) {
 		t.Fatalf("Profile() returned error: %v", err)
 	}
 	if profile.UserID != userID || profile.DisplayName != "Ada" {
-		t.Errorf("profile = %+v, want user %d named Ada", profile, userID)
+		t.Errorf("profile = %+v, want user %s named Ada", profile, userID)
 	}
 	if len(profile.LinkedProviders) != 1 || profile.LinkedProviders[0] != ProviderGoogle {
 		t.Errorf("LinkedProviders = %v, want [google]", profile.LinkedProviders)
@@ -999,7 +998,7 @@ func TestProfileAndAvatarConfig(t *testing.T) {
 	if err := avatar.Validate(profile.AvatarConfig); err != nil {
 		t.Errorf("profile avatar config is invalid: %v", err)
 	}
-	if _, err := env.svc.Profile(context.Background(), userID+999); !errors.Is(err, ErrUserNotFound) {
+	if _, err := env.svc.Profile(context.Background(), domain.NewUserID()); !errors.Is(err, ErrUserNotFound) {
 		t.Errorf("Profile(unknown) = %v, want ErrUserNotFound", err)
 	}
 }

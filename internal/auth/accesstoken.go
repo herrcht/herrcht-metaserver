@@ -9,9 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/herrcht/herrcht-metaserver/internal/domain"
 )
 
 // accessTokenIssuer is the `iss` claim stamped into (and required from)
@@ -61,12 +62,15 @@ type accessTokenClaims struct {
 	ExpiresAt int64  `json:"exp"`
 }
 
-// Sign mints an access JWT for the internal user ID, valid for ttl from
+// Sign mints an access JWT for the internal user UUID, valid for ttl from
 // now. Claims are minimal by design: iss, sub, iat, exp.
-func (s *AccessTokenSigner) Sign(userID int64, now time.Time, ttl time.Duration) (string, error) {
+func (s *AccessTokenSigner) Sign(userID string, now time.Time, ttl time.Duration) (string, error) {
+	if !domain.IsValidUserID(userID) {
+		return "", fmt.Errorf("auth: invalid user ID")
+	}
 	claims := accessTokenClaims{
 		Issuer:    accessTokenIssuer,
-		Subject:   strconv.FormatInt(userID, 10),
+		Subject:   userID,
 		IssuedAt:  now.Unix(),
 		ExpiresAt: now.Add(ttl).Unix(),
 	}
@@ -88,23 +92,23 @@ func (s *AccessTokenSigner) Sign(userID int64, now time.Time, ttl time.Duration)
 // Verify validates an access JWT (signature, algorithm, issuer, expiry)
 // and returns the internal user ID. It distinguishes expiry from every
 // other failure so callers can decide whether to attempt refresh.
-func (s *AccessTokenSigner) Verify(token string, now time.Time) (int64, error) {
+func (s *AccessTokenSigner) Verify(token string, now time.Time) (string, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return 0, ErrTokenInvalid
+		return "", ErrTokenInvalid
 	}
 	// The header must declare HS256: any other algorithm (notably "none"
 	// or an RSA algorithm) is rejected before any key material is used.
 	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return 0, ErrTokenInvalid
+		return "", ErrTokenInvalid
 	}
 	var header struct {
 		Alg string `json:"alg"`
 		Typ string `json:"typ"`
 	}
 	if err := json.Unmarshal(headerBytes, &header); err != nil || header.Alg != "HS256" {
-		return 0, ErrTokenInvalid
+		return "", ErrTokenInvalid
 	}
 
 	// Recompute the signature and compare in constant time.
@@ -113,35 +117,34 @@ func (s *AccessTokenSigner) Verify(token string, now time.Time) (int64, error) {
 	mac.Write([]byte(signingInput))
 	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
-		return 0, ErrTokenInvalid
+		return "", ErrTokenInvalid
 	}
 	if subtle.ConstantTimeCompare(mac.Sum(nil), signature) != 1 {
-		return 0, ErrTokenInvalid
+		return "", ErrTokenInvalid
 	}
 
 	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return 0, ErrTokenInvalid
+		return "", ErrTokenInvalid
 	}
 	var claims accessTokenClaims
 	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
-		return 0, ErrTokenInvalid
+		return "", ErrTokenInvalid
 	}
 	if claims.Issuer != accessTokenIssuer {
-		return 0, ErrTokenInvalid
+		return "", ErrTokenInvalid
 	}
-	userID, err := strconv.ParseInt(claims.Subject, 10, 64)
-	if err != nil || userID <= 0 {
-		return 0, ErrTokenInvalid
+	if !domain.IsValidUserID(claims.Subject) {
+		return "", ErrTokenInvalid
 	}
 	// A token must carry a real, well-formed expiry: a missing exp or an
 	// expiry that does not post-date the issuance is malformed, not merely
 	// expired.
 	if claims.ExpiresAt <= 0 || claims.ExpiresAt <= claims.IssuedAt {
-		return 0, ErrTokenInvalid
+		return "", ErrTokenInvalid
 	}
 	if now.Unix() >= claims.ExpiresAt {
-		return 0, ErrTokenExpired
+		return "", ErrTokenExpired
 	}
-	return userID, nil
+	return claims.Subject, nil
 }

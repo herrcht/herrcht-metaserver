@@ -73,7 +73,7 @@ func isUniqueViolation(err error) bool {
 }
 
 // GetUserByID loads an internal account by its ID.
-func (r *AccountRepository) GetUserByID(ctx context.Context, id int64) (*domain.User, error) {
+func (r *AccountRepository) GetUserByID(ctx context.Context, id string) (*domain.User, error) {
 	row := r.db.QueryRowContext(ctx,
 		`SELECT id, display_name, avatar_config, theme_preference, preferred_language, created_at, updated_at
 		 FROM users WHERE id = ?`, id)
@@ -118,11 +118,11 @@ func (r *AccountRepository) CreateUserWithIdentity(ctx context.Context, provider
 	}
 	defer tx.Rollback() //nolint:errcheck // rollback after commit is a no-op
 
-	var userID int64
-	err = tx.QueryRowContext(ctx,
-		`INSERT INTO users (display_name, avatar_config, created_at, updated_at)
-		 VALUES (?, ?, ?, ?) RETURNING id`,
-		displayName, avatarConfig, now, now).Scan(&userID)
+	userID := domain.NewUserID()
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO users (id, display_name, avatar_config, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?)`,
+		userID, displayName, avatarConfig, now, now)
 	if err != nil {
 		return nil, false, fmt.Errorf("storage: insert user: %w", err)
 	}
@@ -169,7 +169,7 @@ func (r *AccountRepository) CreateUserWithIdentity(ctx context.Context, provider
 // UpdateUserProfile applies the full editable profile (display name,
 // avatar configuration, theme preference, preferred language) to an
 // account in a single atomic UPDATE.
-func (r *AccountRepository) UpdateUserProfile(ctx context.Context, id int64, profile domain.UserProfile) (*domain.User, error) {
+func (r *AccountRepository) UpdateUserProfile(ctx context.Context, id string, profile domain.UserProfile) (*domain.User, error) {
 	var (
 		user    domain.User
 		created any
@@ -200,7 +200,7 @@ func (r *AccountRepository) UpdateUserProfile(ctx context.Context, id int64, pro
 
 // DeleteUser removes an internal account. Foreign key cascades remove the
 // account's user_identities and refresh_tokens rows.
-func (r *AccountRepository) DeleteUser(ctx context.Context, id int64) error {
+func (r *AccountRepository) DeleteUser(ctx context.Context, id string) error {
 	res, err := r.db.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("storage: delete user: %w", err)
@@ -233,7 +233,7 @@ func (r *AccountRepository) FindIdentity(ctx context.Context, provider, provider
 }
 
 // FindUserIdentity loads one account's link for a provider.
-func (r *AccountRepository) FindUserIdentity(ctx context.Context, userID int64, provider string) (*domain.UserIdentity, error) {
+func (r *AccountRepository) FindUserIdentity(ctx context.Context, userID string, provider string) (*domain.UserIdentity, error) {
 	if err := domain.ValidateProvider(provider); err != nil {
 		return nil, err
 	}
@@ -253,7 +253,7 @@ func (r *AccountRepository) FindUserIdentity(ctx context.Context, userID int64, 
 
 // ListIdentities returns every provider identity linked to an account,
 // ordered by provider for deterministic output.
-func (r *AccountRepository) ListIdentities(ctx context.Context, userID int64) ([]domain.UserIdentity, error) {
+func (r *AccountRepository) ListIdentities(ctx context.Context, userID string) ([]domain.UserIdentity, error) {
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT id, user_id, provider, provider_user_id, created_at
 		 FROM user_identities WHERE user_id = ? ORDER BY provider`, userID)
@@ -279,7 +279,7 @@ func (r *AccountRepository) ListIdentities(ctx context.Context, userID int64) ([
 // database UNIQUE constraints guarantee at most one account per external
 // identity and at most one link per provider per account; violations are
 // reported as domain.ErrConflict.
-func (r *AccountRepository) AddIdentity(ctx context.Context, userID int64, provider, providerUserID string) error {
+func (r *AccountRepository) AddIdentity(ctx context.Context, userID string, provider, providerUserID string) error {
 	if err := domain.ValidateProvider(provider); err != nil {
 		return err
 	}
@@ -302,7 +302,7 @@ func (r *AccountRepository) AddIdentity(ctx context.Context, userID int64, provi
 // RemoveIdentity unlinks one provider identity from an account. The
 // "never orphan an account" policy (refusing to remove the last identity)
 // is enforced by the auth layer, which counts the remaining identities.
-func (r *AccountRepository) RemoveIdentity(ctx context.Context, userID int64, provider string) error {
+func (r *AccountRepository) RemoveIdentity(ctx context.Context, userID string, provider string) error {
 	if err := domain.ValidateProvider(provider); err != nil {
 		return err
 	}
@@ -319,7 +319,7 @@ func (r *AccountRepository) RemoveIdentity(ctx context.Context, userID int64, pr
 
 // CreateRefreshToken stores the SHA-256 hash of a new opaque refresh token
 // for an account. The plaintext token is never persisted.
-func (r *AccountRepository) CreateRefreshToken(ctx context.Context, userID int64, tokenHash string, expiresAt time.Time) error {
+func (r *AccountRepository) CreateRefreshToken(ctx context.Context, userID string, tokenHash string, expiresAt time.Time) error {
 	if tokenHash == "" {
 		return fmt.Errorf("storage: refresh token hash must not be empty")
 	}
@@ -338,8 +338,8 @@ func (r *AccountRepository) CreateRefreshToken(ctx context.Context, userID int64
 // owning account ID and marks the row revoked in a single statement, so a
 // replayed token always fails. Unknown, revoked, or expired tokens are
 // reported as domain.ErrTokenInvalid.
-func (r *AccountRepository) ConsumeRefreshToken(ctx context.Context, tokenHash string, now time.Time) (int64, error) {
-	var userID int64
+func (r *AccountRepository) ConsumeRefreshToken(ctx context.Context, tokenHash string, now time.Time) (string, error) {
+	var userID string
 	err := r.db.QueryRowContext(ctx,
 		`UPDATE refresh_tokens SET revoked_at = ?
 		 WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?
@@ -347,9 +347,9 @@ func (r *AccountRepository) ConsumeRefreshToken(ctx context.Context, tokenHash s
 		ts(now), tokenHash, ts(now)).Scan(&userID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return 0, domain.ErrTokenInvalid
+			return "", domain.ErrTokenInvalid
 		}
-		return 0, fmt.Errorf("storage: consume refresh token: %w", err)
+		return "", fmt.Errorf("storage: consume refresh token: %w", err)
 	}
 	return userID, nil
 }

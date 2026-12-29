@@ -3,10 +3,10 @@ package http
 import (
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/herrcht/herrcht-metaserver/internal/auth"
 	"github.com/herrcht/herrcht-metaserver/internal/avatar"
+	"github.com/herrcht/herrcht-metaserver/internal/domain"
 )
 
 // Avatar caching policy. Both endpoints serve deterministic, injection-free
@@ -41,8 +41,8 @@ func avatarPreviewHandler(w http.ResponseWriter, r *http.Request) {
 // is a path parameter; unknown accounts answer 404.
 func avatarUserHandler(svc *auth.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		userID, err := strconv.ParseInt(r.PathValue("userID"), 10, 64)
-		if err != nil || userID <= 0 {
+		userID := r.PathValue("userID")
+		if !domain.IsValidUserID(userID) {
 			WriteProblem(w, http.StatusNotFound, "Not Found",
 				"The requested resource does not exist.")
 			return

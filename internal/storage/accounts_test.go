@@ -28,8 +28,8 @@ func TestCreateUserWithIdentity(t *testing.T) {
 	if !created {
 		t.Errorf("created = false, want true for a new account")
 	}
-	if user.ID == 0 {
-		t.Errorf("user.ID = %d, want a generated internal ID", user.ID)
+	if !domain.IsValidUserID(user.ID) {
+		t.Errorf("user.ID = %q, want a generated UUIDv4", user.ID)
 	}
 	if user.DisplayName != "Ada" || user.AvatarConfig != testAvatarConfig {
 		t.Errorf("user = %+v, want the requested profile", user)
@@ -43,7 +43,7 @@ func TestCreateUserWithIdentity(t *testing.T) {
 		t.Fatalf("FindIdentity() returned error: %v", err)
 	}
 	if identity.UserID != user.ID {
-		t.Errorf("identity.UserID = %d, want %d", identity.UserID, user.ID)
+		t.Errorf("identity.UserID = %q, want %q", identity.UserID, user.ID)
 	}
 	// Registration assigns the default USER role in the same transaction.
 	var roleCount int
@@ -80,7 +80,7 @@ func TestCreateUserWithIdentityDuplicateReturnsExisting(t *testing.T) {
 		t.Errorf("created = true for an already linked identity, want false")
 	}
 	if second.ID != first.ID {
-		t.Errorf("duplicate identity created a second account (%d != %d)", second.ID, first.ID)
+		t.Errorf("duplicate identity created a second account (%q != %q)", second.ID, first.ID)
 	}
 	if second.DisplayName != "First" {
 		t.Errorf("DisplayName = %q, want the existing account's name (not overwritten)", second.DisplayName)
@@ -107,7 +107,7 @@ func TestCreateUserWithIdentitySameIDDifferentProviders(t *testing.T) {
 		t.Fatalf("discord CreateUserWithIdentity() returned error: %v", err)
 	}
 	if googleUser.ID == discordUser.ID {
-		t.Errorf("both providers share user ID %d; identities must keep accounts distinct", googleUser.ID)
+		t.Errorf("both providers share user ID %q; identities must keep accounts distinct", googleUser.ID)
 	}
 }
 
@@ -138,7 +138,7 @@ func TestGetUserByID(t *testing.T) {
 	if found.DisplayName != "Grace" || found.AvatarConfig != testAvatarConfig {
 		t.Errorf("GetUserByID() = %+v, want the created user", found)
 	}
-	if _, err := repo.GetUserByID(ctx, created.ID+1000); !errors.Is(err, domain.ErrUserNotFound) {
+	if _, err := repo.GetUserByID(ctx, domain.NewUserID()); !errors.Is(err, domain.ErrUserNotFound) {
 		t.Errorf("GetUserByID(unknown) = %v, want domain.ErrUserNotFound", err)
 	}
 }
@@ -169,12 +169,12 @@ func TestUpdateUserProfile(t *testing.T) {
 		t.Errorf("preferences = (%q, %q), want (dark, pt)", updated.ThemePreference, updated.PreferredLanguage)
 	}
 	if updated.ID != created.ID {
-		t.Errorf("ID changed on update: %d -> %d", created.ID, updated.ID)
+		t.Errorf("ID changed on update: %q -> %q", created.ID, updated.ID)
 	}
 	if !updated.UpdatedAt.After(created.UpdatedAt) {
 		t.Errorf("UpdatedAt = %v, want it after %v", updated.UpdatedAt, created.UpdatedAt)
 	}
-	if _, err := repo.UpdateUserProfile(ctx, created.ID+1000, domain.UserProfile{DisplayName: "X"}); !errors.Is(err, domain.ErrUserNotFound) {
+	if _, err := repo.UpdateUserProfile(ctx, domain.NewUserID(), domain.UserProfile{DisplayName: "X"}); !errors.Is(err, domain.ErrUserNotFound) {
 		t.Errorf("UpdateUserProfile(unknown) = %v, want domain.ErrUserNotFound", err)
 	}
 }
@@ -328,7 +328,7 @@ func TestRefreshTokenLifecycle(t *testing.T) {
 		t.Fatalf("ConsumeRefreshToken() returned error: %v", err)
 	}
 	if userID != user.ID {
-		t.Errorf("ConsumeRefreshToken() userID = %d, want %d", userID, user.ID)
+		t.Errorf("ConsumeRefreshToken() userID = %q, want %q", userID, user.ID)
 	}
 	var revoked bool
 	if err := db.QueryRow(`SELECT revoked_at IS NOT NULL FROM refresh_tokens WHERE token_hash = 'hash-active'`).Scan(&revoked); err != nil {

@@ -6,18 +6,7 @@
 	<meta name="csrf-token" content="{{.CSRFToken}}">
 	<title>{{.Bundle.T "common.app_name"}}</title>
 	<link rel="stylesheet" href="/static/style.css">
-	{{if not .Authed}}<script>
-		// Apply the stored anonymous theme before first paint (no FOUC).
-		// Authenticated pages render the database preference instead.
-		(function () {
-			try {
-				var stored = localStorage.getItem('metaserver_theme');
-				if (stored === 'light' || stored === 'dark' || stored === 'system') {
-					document.documentElement.setAttribute('data-theme', stored);
-				}
-			} catch (err) { /* storage unavailable: keep the server theme */ }
-		})();
-	</script>{{end}}
+	{{template "head_theme" .}}
 </head>
 <body>
 	{{template "header" .}}
@@ -26,15 +15,12 @@
 			<h1>{{.Bundle.T "common.app_name"}}</h1>
 			{{if .Authed}}
 			<div class="profile">
-				<img src="/api/v1/avatars/{{.UserID}}" alt="" width="48" height="48">
+				<img class="avatar-preview avatar-home" src="/api/v1/avatars/{{.UserID}}" alt="" width="48" height="48">
 				<div>
 					<p>{{.Bundle.T "home.signed_in_as"}} <strong>{{.DisplayName}}</strong></p>
 					<p><a href="/account">{{.Bundle.T "home.account_settings"}}</a></p>
 				</div>
 			</div>
-			<form id="logout-form">
-				<button class="button secondary" type="submit">{{.Bundle.T "common.log_out"}}</button>
-			</form>
 			{{else}}
 			<p>{{.Bundle.T "home.blurb"}}</p>
 			<p><a class="button primary" href="/login">{{.Bundle.T "common.sign_in"}}</a></p>

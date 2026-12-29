@@ -5,8 +5,10 @@ import (
 	"testing"
 )
 
+const testCookieUUID = "33333333-3333-4333-8333-333333333333"
+
 type cookiePayload struct {
-	UserID int64  `json:"uid"`
+	UserID string `json:"uid"`
 	Name   string `json:"name"`
 }
 
@@ -15,7 +17,7 @@ func TestSealerRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSealer() returned error: %v", err)
 	}
-	want := cookiePayload{UserID: 42, Name: "Ada"}
+	want := cookiePayload{UserID: testCookieUUID, Name: "Ada"}
 	sealed, err := sealer.Seal(want)
 	if err != nil {
 		t.Fatalf("Seal() returned error: %v", err)
@@ -34,7 +36,7 @@ func TestSealerUsesFreshNoncePerSeal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSealer() returned error: %v", err)
 	}
-	payload := cookiePayload{UserID: 1, Name: "same"}
+	payload := cookiePayload{UserID: testCookieUUID, Name: "same"}
 	first, err := sealer.Seal(payload)
 	if err != nil {
 		t.Fatalf("Seal() returned error: %v", err)
@@ -53,7 +55,7 @@ func TestSealerRejectsTamperedCookie(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSealer() returned error: %v", err)
 	}
-	sealed, err := sealer.Seal(cookiePayload{UserID: 7, Name: "Grace"})
+	sealed, err := sealer.Seal(cookiePayload{UserID: testCookieUUID, Name: "Grace"})
 	if err != nil {
 		t.Fatalf("Seal() returned error: %v", err)
 	}
@@ -82,7 +84,7 @@ func TestSealerRejectsWrongKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSealer() returned error: %v", err)
 	}
-	sealed, err := other.Seal(cookiePayload{UserID: 7})
+	sealed, err := other.Seal(cookiePayload{UserID: testCookieUUID})
 	if err != nil {
 		t.Fatalf("Seal() returned error: %v", err)
 	}
