@@ -160,6 +160,7 @@
     "admin.roles_updated": "Roles updated.",
     "admin.admin_error": "The operation failed.",
     "admin.keep_last_admin": "The ADMIN role cannot be removed from the last admin.",
+    "admin.cannot_edit_admin": "The ADMIN role cannot be edited.",
     "common.account_settings": "Account settings",
     "common.preferences": "Preferences",
     "common.sign_out": "Sign out",

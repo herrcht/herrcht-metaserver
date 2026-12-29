@@ -86,53 +86,58 @@
 	}
 	markActiveButtons();
 
-	// Header account menu (hover on pointer devices, click/tap everywhere,
-	// Escape and outside clicks close it).
-	function initMenus() {
-		var hoverCapable = window.matchMedia && window.matchMedia('(hover: hover)').matches;
-		document.querySelectorAll('[data-menu]').forEach(function (menu) {
-			var trigger = menu.querySelector('[data-menu-trigger]');
-			var panel = menu.querySelector('[data-menu-panel]');
-			if (!trigger || !panel) {
+	// Header user menu (top-right). The trigger toggles the dropdown on
+	// click/tap; outside clicks and Escape close it and return focus to
+	// the trigger. Hover-open on precise pointer devices is handled by
+	// the stylesheet, not here.
+	function initUserMenu() {
+		document.querySelectorAll('[data-user-menu]').forEach(function (menu) {
+			var trigger = menu.querySelector('[data-user-menu-trigger]');
+			var dropdown = menu.querySelector('[data-user-menu-dropdown]');
+			if (!trigger || !dropdown) {
 				return;
 			}
 			function open() {
-				panel.hidden = false;
+				menu.classList.add('is-open');
 				trigger.setAttribute('aria-expanded', 'true');
+				dropdown.hidden = false;
 			}
 			function close() {
-				panel.hidden = true;
+				menu.classList.remove('is-open');
 				trigger.setAttribute('aria-expanded', 'false');
+				dropdown.hidden = true;
+				if (menu.matches(':hover')) {
+					// The pointer is still over the menu: suppress the
+					// CSS hover-open until it leaves so an explicit
+					// close (click/Escape) is not immediately undone.
+					menu.classList.add('is-hover-muted');
+				}
 			}
+			menu.addEventListener('mouseleave', function () {
+				menu.classList.remove('is-hover-muted');
+			});
 			trigger.addEventListener('click', function (event) {
 				event.stopPropagation();
-				if (panel.hidden) {
+				if (dropdown.hidden) {
 					open();
 				} else {
 					close();
 				}
 			});
-			if (hoverCapable) {
-				menu.addEventListener('mouseenter', open);
-				menu.addEventListener('mouseleave', close);
-			}
 			document.addEventListener('click', function (event) {
 				if (!menu.contains(event.target)) {
 					close();
 				}
 			});
 			document.addEventListener('keydown', function (event) {
-				if (event.key === 'Escape') {
-					var wasOpen = !panel.hidden;
+				if (event.key === 'Escape' && !dropdown.hidden) {
 					close();
-					if (wasOpen) {
-						trigger.focus();
-					}
+					trigger.focus();
 				}
 			});
 		});
 	}
-	initMenus();
+	initUserMenu();
 
 	// Logout (header dropdown and the account page Session card).
 	document.querySelectorAll('#logout-form, [data-logout-form]').forEach(function (logoutForm) {

@@ -373,6 +373,7 @@ func (s *Server) handleAdminRBAC(w http.ResponseWriter, r *http.Request) {
 			"roles_updated":       data.Bundle.T("admin.roles_updated"),
 			"admin_error":         data.Bundle.T("admin.admin_error"),
 			"keep_last_admin":     data.Bundle.T("admin.keep_last_admin"),
+			"cannot_edit_admin":   data.Bundle.T("admin.cannot_edit_admin"),
 			"current_roles":       data.Bundle.T("admin.current_roles"),
 			"assign_roles":        data.Bundle.T("admin.assign_roles"),
 			"save_roles":          data.Bundle.T("admin.save_roles"),
