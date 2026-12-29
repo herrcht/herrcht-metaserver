@@ -834,13 +834,16 @@ func TestWebStaticAssets(t *testing.T) {
 		}
 	}
 	// The unified button system (base + variants + disabled state), the
-	// top-right user menu dropdown, and its pointer-device hover-open
-	// support.
+	// top-right user menu dropdown, its pointer-device hover-open support,
+	// the invisible hover bridge across the trigger/dropdown gap, and the
+	// always-visible guarantee for click-opened menus.
 	for _, fragment := range []string{
 		".button.ghost",
 		".button:disabled",
 		`[aria-disabled="true"]`,
 		".user-dropdown",
+		".user-dropdown::before",
+		".user-menu.is-open .user-dropdown",
 		".user-menu-trigger-guest",
 		"is-hover-muted",
 		"@media (hover: hover) and (pointer: fine)",

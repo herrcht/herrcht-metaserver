@@ -243,6 +243,27 @@ label {
 	box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
 }
 
+/* Invisible hover bridge across the 8px gap between the trigger and the
+   dropdown. The pseudo-element belongs to .user-dropdown (a DOM child of
+   .user-menu), so while the pointer crosses the gap the menu keeps its
+   :hover state and the hover-open dropdown does not vanish mid-move. */
+.user-dropdown::before {
+	content: "";
+	position: absolute;
+	top: -10px;
+	left: 0;
+	right: 0;
+	height: 10px;
+}
+
+/* Click-opened menus are driven by is-open + hidden in app.js and stay
+   open regardless of pointer position; this rule guarantees the visible
+   state even if the hidden attribute and is-open ever desynchronize.
+   The !important is required to win over the global [hidden] rule. */
+.user-menu.is-open .user-dropdown {
+	display: block !important;
+}
+
 .menu-form {
 	margin: 0;
 }
